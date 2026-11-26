@@ -7,32 +7,34 @@
 
   <!-- ============ LEFT SIDEBAR ============ -->
   <aside class="sidebar">
+    <!-- Clickable Logo -> Home -->
     <div class="sidebar-logo">
-      <div class="logo-badge">
+      <a href="/" class="logo-link" title="Go to Home">
         <img src="{{ url_for('static', filename='images/logo.jpg') }}" alt="PenPix Logo" />
-      </div>
-      <button type="button" class="theme-toggle" data-theme-toggle>🌙 Dark</button>
+      </a>
     </div>
 
-    <div class="sidebar-tabs">
-      <button class="tab-btn active">📁 Past Records</button>
+    <!-- New Chat Button -->
+    <div class="sidebar-new-chat">
+      <a href="/" class="new-chat-btn">+ New Chat</a>
     </div>
 
+    <div class="sidebar-section-header">Past Records</div>
+
+    <!-- Search box -->
     <div class="sidebar-search">
-      <span class="search-icon">🔍</span>
       <input type="text" id="project-search-input" placeholder="Search past records..." />
     </div>
 
     <div class="project-list">
       {% if projects %}
-        <div class="project-section-label">Your History</div>
         {% for proj in projects %}
         <a class="project-item {% if proj.id == current_project_id %}active{% endif %}"
            href="/results/{{ proj.id }}">
-          {% if proj.preview_path %}
+          {% if proj.preview_path or proj.has_preview %}
             <img class="project-thumb" src="/project-image/{{ proj.id }}/preview" alt="{{ proj.name }}" />
           {% else %}
-            <div class="project-thumb-placeholder">🖼</div>
+            <div class="project-thumb-placeholder">UI</div>
           {% endif %}
           <div class="project-info">
             <div class="project-name">{{ proj.name }}</div>
@@ -47,15 +49,12 @@
       {% endif %}
     </div>
 
+    <!-- Footer: First-letter user avatar + name + Sign out -->
     <div class="sidebar-footer">
       <div class="user-info-bar">
-        {% if session.get('user_avatar') %}
-          <img class="user-avatar" src="{{ session.user_avatar }}" alt="Avatar" />
-        {% else %}
-          <div class="user-avatar" style="background:var(--accent);display:flex;align-items:center;justify-content:center;font-size:13px;">
-            {{ (session.get('user_name') or 'U')[0].upper() }}
-          </div>
-        {% endif %}
+        <div class="user-avatar-letter">
+          {{ (session.get('user_name') or 'U').strip()[0].upper() }}
+        </div>
         <span class="user-name">{{ session.get('user_name', 'User') }}</span>
         <a href="/logout" class="logout-btn">Sign out</a>
       </div>
@@ -63,126 +62,60 @@
   </aside>
 
   <!-- ============ RESULTS MAIN AREA ============ -->
-  <div class="results-main">
+  <div class="results-main dot-grid">
 
     <!-- Header row -->
     <div class="results-header">
       <div>
-        <a href="/" style="font-size:13px;color:var(--text-muted);text-decoration:none;">← Upload another sketch</a>
-        <h1 class="results-title" style="margin-top:4px;">{{ project_name }}</h1>
+        <h1 class="results-title">{{ project_name }}</h1>
       </div>
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
-        <a href="/export/{{ session_id }}" class="btn btn-export">
-          📦 Export ZIP (Image + Code)
-        </a>
+        <a href="/" class="btn">+ New Chat</a>
+        <a href="/export/{{ session_id }}" class="btn">Export ZIP</a>
       </div>
     </div>
 
-    <!-- ---- Section 1: Result UI Design Image ---- -->
+    <!-- ---- Section 1: Unified Interactive Result View ---- -->
     <div class="section-card">
-      <div class="section-card-title" style="justify-content:space-between;">
-        <span>🖼️ Result UI Design</span>
-        <div style="display:flex;gap:8px;align-items:center;">
-          {% if has_ui_design %}
-          <button type="button" class="copy-btn copied" id="view-image-btn" onclick="switchUiView('image')">🖼️ Result Image</button>
-          {% endif %}
-          <button type="button" class="copy-btn {% if not has_ui_design %}copied{% endif %}" id="view-live-btn" onclick="switchUiView('live')">🖥️ Interactive View</button>
-          <a href="/preview/{{ session_id }}" target="_blank" class="copy-btn" style="text-decoration:none;">↗ Full Screen</a>
-        </div>
+      <div class="section-card-title">
+        <span>Generated UI Design</span>
+        <a href="/preview/{{ session_id }}" target="_blank" class="copy-btn">Open Full Screen</a>
       </div>
-
-      {% if has_ui_design %}
-      <div id="ui-image-view">
-        <img class="sketch-image"
-             style="max-height:600px;border-radius:10px;background:#fff;"
-             src="/session-image/{{ session_id }}/ui_design"
-             alt="Generated UI Design Image" />
-      </div>
-      {% endif %}
-
-      <div id="ui-live-view" style="{% if has_ui_design %}display:none;{% endif %}">
-        <iframe src="/preview/{{ session_id }}"
-                title="Live UI Preview"
-                style="width:100%;height:540px;border:1px solid var(--border);border-radius:10px;background:#ffffff;"></iframe>
-      </div>
+      <iframe class="live-ui-frame"
+              src="/preview/{{ session_id }}"
+              title="Generated Interactive UI Design"></iframe>
     </div>
 
     <!-- ---- Section 2: Simple, Understandable HTML Code ---- -->
     <div class="section-card">
-      <div class="section-card-title">🧑‍💻 HTML & Tailwind Code</div>
+      <div class="section-card-title">
+        <span>HTML and Tailwind Code</span>
+      </div>
 
       <div class="code-block">
         <div class="code-block-header">
           <span>index.html</span>
-          <button class="copy-btn" id="copy-code-btn">📋 Copy</button>
+          <button class="copy-btn" id="copy-code-btn">Copy</button>
         </div>
         <pre><code id="generated-code">{{ html_code }}</code></pre>
       </div>
     </div>
 
-    <!-- ---- Section 3: Edit Detected Labels & Regenerate ---- -->
+    <!-- ---- Section 3: Export ---- -->
     <div class="section-card">
       <div class="section-card-title">
-        ✏️ Edit Labels & Regenerate
-        <span style="font-size:11px;font-weight:400;color:var(--text-muted);margin-left:4px;text-transform:none;letter-spacing:0;">
-          — click any text cell below to refine your UI
-        </span>
+        <span>Export Project</span>
       </div>
-
-      <form id="regenerate-form" action="/regenerate/{{ session_id }}" method="POST">
-        <textarea id="components-json" name="components_json" style="display:none"></textarea>
-
-        <table class="hitl-table">
-          <thead>
-            <tr>
-              <th>#</th>
-              <th>Type</th>
-              <th>Text / Label</th>
-              <th>Notes</th>
-            </tr>
-          </thead>
-          <tbody>
-            {% for det in detections %}
-            {% set comp_type = det.type or det.class_name or 'text' %}
-            <tr>
-              <td style="color:var(--text-muted);font-size:12px;">{{ loop.index }}</td>
-              <td data-field="type" contenteditable="true" spellcheck="false"><span class="comp-badge badge-{{ comp_type }}">{{ comp_type }}</span></td>
-              <td data-field="text" contenteditable="true" spellcheck="false" style="min-width:160px;">{{ det.text or '' }}</td>
-              <td data-field="notes" contenteditable="true" spellcheck="false" style="color:var(--text-muted);font-size:12px;min-width:120px;">{{ det.notes or '' }}</td>
-            </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-
-        <div style="margin-top:16px;display:flex;gap:10px;align-items:center;">
-          <button type="submit" class="btn btn-primary">
-            🔄 Regenerate UI & Code
-          </button>
-        </div>
-      </form>
-    </div>
-
-    <!-- ---- Section 4: Export ---- -->
-    <div class="section-card">
-      <div class="section-card-title">📦 Export Your Project</div>
       <p style="font-size:13px;color:var(--text-secondary);margin-bottom:16px;">
-        Download a ZIP file containing <strong>ui_design.png</strong> (your generated UI design image),
-        <strong>index.html</strong> (the clean HTML code), and <strong>README.txt</strong>.
+        Download a ZIP file containing your generated UI design image (<strong>ui_design.png</strong>),
+        HTML code (<strong>index.html</strong>), and <strong>README.txt</strong>.
       </p>
       <div class="export-row">
-        <a href="/export/{{ session_id }}" class="btn btn-export">
-          📦 Download ZIP (Image + Code)
-        </a>
+        <a href="/export/{{ session_id }}" class="btn">Download ZIP (Image + Code)</a>
         {% if has_ui_design %}
-        <a href="/session-image/{{ session_id }}/ui_design" download="ui_design.png"
-           class="btn btn-secondary">
-          🖼️ Download UI Image
-        </a>
+        <a href="/session-image/{{ session_id }}/ui_design" download="ui_design.png" class="btn">Download UI Image</a>
         {% endif %}
-        <a href="/session-html/{{ session_id }}" download="index.html"
-           class="btn btn-secondary">
-          💾 Download HTML Only
-        </a>
+        <a href="/session-html/{{ session_id }}" download="index.html" class="btn">Download HTML</a>
       </div>
     </div>
 
@@ -190,26 +123,4 @@
   </div>
 
 </div>
-{% endblock %}
-
-{% block extra_js %}
-<script>
-  function switchUiView(mode) {
-    const imgView  = document.getElementById('ui-image-view');
-    const liveView = document.getElementById('ui-live-view');
-    const imgBtn   = document.getElementById('view-image-btn');
-    const liveBtn  = document.getElementById('view-live-btn');
-    if (mode === 'image' && imgView) {
-      imgView.style.display = 'block';
-      liveView.style.display = 'none';
-      if (imgBtn)  imgBtn.classList.add('copied');
-      if (liveBtn) liveBtn.classList.remove('copied');
-    } else {
-      if (imgView) imgView.style.display = 'none';
-      liveView.style.display = 'block';
-      if (liveBtn) liveBtn.classList.add('copied');
-      if (imgBtn)  imgBtn.classList.remove('copied');
-    }
-  }
-</script>
 {% endblock %}

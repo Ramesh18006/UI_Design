@@ -1,17 +1,9 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{% block title %}PenPix — Sketch to Solid UI{% endblock %}</title>
-
-  <!-- Set saved theme before CSS paints so there is no flash -->
-  <script>
-    (function () {
-      var saved = localStorage.getItem('penpix-theme') || 'light';
-      document.documentElement.setAttribute('data-theme', saved);
-    })();
-  </script>
 
   <!-- Favicon -->
   <link rel="icon" type="image/png" href="{{ url_for('static', filename='images/favicon.png') }}" />

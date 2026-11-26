@@ -8,37 +8,36 @@
   <!-- ============ LEFT SIDEBAR ============ -->
   <aside class="sidebar">
 
-    <!-- Logo + Theme Toggle -->
+    <!-- Clickable Logo -> Home -->
     <div class="sidebar-logo">
-      <div class="logo-badge">
+      <a href="/" class="logo-link" title="Go to Home">
         <img src="{{ url_for('static', filename='images/logo.jpg') }}" alt="PenPix Logo" />
-      </div>
-      <button type="button" class="theme-toggle" data-theme-toggle>🌙 Dark</button>
+      </a>
     </div>
 
-    <!-- Past Records heading -->
-    <div class="sidebar-tabs">
-      <button class="tab-btn active" id="tab-mine">📁 Past Records</button>
+    <!-- New Chat Button -->
+    <div class="sidebar-new-chat">
+      <a href="/" class="new-chat-btn">+ New Chat</a>
     </div>
+
+    <div class="sidebar-section-header">Past Records</div>
 
     <!-- Search box -->
     <div class="sidebar-search">
-      <span class="search-icon">🔍</span>
       <input type="text" id="project-search-input" placeholder="Search past records..." />
     </div>
 
     <!-- Project history list -->
     <div class="project-list" id="project-list">
       {% if projects %}
-        <div class="project-section-label">Your History</div>
         {% for proj in projects %}
         <a class="project-item" href="/results/{{ proj.id }}">
-          {% if proj.preview_path %}
+          {% if proj.preview_path or proj.has_preview %}
             <img class="project-thumb"
                  src="/project-image/{{ proj.id }}/preview"
                  alt="{{ proj.name }}" />
           {% else %}
-            <div class="project-thumb-placeholder">🖼</div>
+            <div class="project-thumb-placeholder">UI</div>
           {% endif %}
           <div class="project-info">
             <div class="project-name">{{ proj.name }}</div>
@@ -48,21 +47,17 @@
         {% endfor %}
       {% else %}
         <div style="padding: 20px 10px; text-align:center; color: var(--text-muted); font-size: 13px;">
-          No past records yet.<br/>Upload your first sketch!
+          No past records yet. Upload your first sketch.
         </div>
       {% endif %}
     </div>
 
-    <!-- Footer: Logged-in User Info -->
+    <!-- Footer: First-letter user avatar + name + Sign out -->
     <div class="sidebar-footer">
       <div class="user-info-bar">
-        {% if session.get('user_avatar') %}
-          <img class="user-avatar" src="{{ session.user_avatar }}" alt="Avatar" />
-        {% else %}
-          <div class="user-avatar" style="background:var(--accent);display:flex;align-items:center;justify-content:center;font-size:13px;">
-            {{ (session.get('user_name') or 'U')[0].upper() }}
-          </div>
-        {% endif %}
+        <div class="user-avatar-letter">
+          {{ (session.get('user_name') or 'U').strip()[0].upper() }}
+        </div>
         <span class="user-name">{{ session.get('user_name', 'User') }}</span>
         <a href="/logout" class="logout-btn">Sign out</a>
       </div>
@@ -78,11 +73,10 @@
         Welcome to <span class="brand-accent">PenPix</span>
       </h1>
       <p class="welcome-sub">
-        Upload your hand-drawn UI sketch — PenPix turns it into a clean<br/>
-        UI design image and readable HTML code.
+        Upload your hand-drawn UI sketch — PenPix turns it into an interactive
+        UI design and clean HTML code.
       </p>
 
-      <!-- Upload form -->
       <form id="analyze-form"
             action="/analyze"
             method="POST"
@@ -94,45 +88,54 @@
                  name="sketch"
                  accept="image/*"
                  required />
-          <span class="upload-icon">🖊️</span>
+          <svg class="upload-svg" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+          </svg>
           <div class="upload-title" id="upload-label-text">
             Drop your sketch here, or click to browse
           </div>
-          <div class="upload-hint">Supports JPG, PNG, WEBP — hand-drawn sketches work best</div>
+          <div class="upload-hint">Supports JPG, PNG, WEBP</div>
           <img id="image-preview" src="" alt="Selected sketch preview" />
         </div>
 
         <div class="options-row">
           <label class="option-label">
-            🔍 OCR Mode:
+            OCR Mode:
             <select name="ocr_mode">
               <option value="auto" selected>Auto (Fast Vision + EasyOCR)</option>
               <option value="gemini">Gemini Vision only</option>
               <option value="easyocr">Local EasyOCR only (Offline)</option>
             </select>
           </label>
-          <label class="option-label">
-            🎯 Confidence:
+          <label class="option-label"
+                 title="Controls how strict the sketch detector is. Lower (0.15-0.25) catches lighter pencil/pen marks; higher (0.40+) keeps only bold, certain boxes.">
+            Confidence:
             <input type="range" id="conf-slider" name="confidence"
                    min="0.10" max="0.80" step="0.05" value="0.20" />
             <span id="conf-value">0.20</span>
           </label>
         </div>
 
-        <button type="submit"
-                class="analyze-btn"
-                id="analyze-btn"
-                disabled>
-          Create UI Design →
-        </button>
+        <div class="upload-actions">
+          <button type="submit"
+                  class="analyze-btn"
+                  id="analyze-btn"
+                  disabled>
+            Create UI Design
+          </button>
+          <button type="button"
+                  class="cancel-btn"
+                  id="cancel-upload-btn"
+                  style="display:none;">
+            Cancel
+          </button>
+        </div>
 
       </form>
 
-      {% with messages = get_flashed_messages(with_categories=true) %}
-        {% for category, message in messages %}
-          <div class="flash-banner {% if category == 'success' %}success{% endif %}">
-            {{ message }}
-          </div>
+      {% with messages = get_flashed_messages() %}
+        {% for message in messages %}
+          <div class="flash-banner">{{ message }}</div>
         {% endfor %}
       {% endwith %}
 

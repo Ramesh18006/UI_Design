@@ -1,16 +1,16 @@
 /* ============================================================
    PenPix — main.js
-   Handles: Light/Dark mode toggle, upload preview, drag-drop,
-            sidebar project search, copy code, and HITL edits.
+   Handles: upload preview, drag-drop, cancel upload,
+            sidebar project search, and copy code.
    ============================================================ */
 
 /* ---- Helper: Show a toast notification ---- */
-function showToast(message, type = 'success') {
+function showToast(message) {
   const existing = document.querySelector('.toast');
   if (existing) existing.remove();
 
   const toast = document.createElement('div');
-  toast.className = `toast ${type}`;
+  toast.className = 'toast';
   toast.textContent = message;
   document.body.appendChild(toast);
 
@@ -21,26 +21,23 @@ function showToast(message, type = 'success') {
   }, 3000);
 }
 
-/* ---- Light / Dark Theme Toggle ---- */
-function initThemeToggle() {
-  const btns = document.querySelectorAll('[data-theme-toggle]');
-  const updateButtons = (theme) => {
-    btns.forEach((btn) => {
-      btn.textContent = theme === 'dark' ? '☀️ Light' : '🌙 Dark';
-      btn.title = theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode';
+/* ---- Interactive Dot-Grid Mouse Glow ---- */
+function initGridGlow() {
+  const grids = document.querySelectorAll(
+    '.main-content.dot-grid, .auth-page.dot-grid, .loading-page.dot-grid, .results-main.dot-grid'
+  );
+  grids.forEach((grid) => {
+    grid.addEventListener('mousemove', (e) => {
+      const rect = grid.getBoundingClientRect();
+      const x = e.clientX - rect.left + grid.scrollLeft;
+      const y = e.clientY - rect.top + grid.scrollTop;
+      grid.style.setProperty('--gx', `${x}px`);
+      grid.style.setProperty('--gy', `${y}px`);
     });
-  };
 
-  const current = document.documentElement.getAttribute('data-theme') || 'light';
-  updateButtons(current);
-
-  btns.forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const active = document.documentElement.getAttribute('data-theme') || 'light';
-      const next = active === 'dark' ? 'light' : 'dark';
-      document.documentElement.setAttribute('data-theme', next);
-      localStorage.setItem('penpix-theme', next);
-      updateButtons(next);
+    grid.addEventListener('mouseleave', () => {
+      grid.style.setProperty('--gx', '-999px');
+      grid.style.setProperty('--gy', '-999px');
     });
   });
 }
@@ -60,15 +57,18 @@ function initProjectSearch() {
   });
 }
 
-/* ---- Image Upload Preview ---- */
+/* ---- Image Upload Preview + Cancel Button ---- */
 function initUploadZone() {
-  const zone    = document.getElementById('upload-zone');
-  const input   = document.getElementById('sketch-input');
-  const preview = document.getElementById('image-preview');
-  const label   = document.getElementById('upload-label-text');
-  const btn     = document.getElementById('analyze-btn');
+  const zone      = document.getElementById('upload-zone');
+  const input     = document.getElementById('sketch-input');
+  const preview   = document.getElementById('image-preview');
+  const label     = document.getElementById('upload-label-text');
+  const btn       = document.getElementById('analyze-btn');
+  const cancelBtn = document.getElementById('cancel-upload-btn');
 
   if (!zone || !input) return;
+
+  const defaultLabel = 'Drop your sketch here, or click to browse';
 
   input.addEventListener('change', () => {
     const file = input.files[0];
@@ -96,6 +96,17 @@ function initUploadZone() {
     }
   });
 
+  if (cancelBtn) {
+    cancelBtn.addEventListener('click', () => {
+      input.value = '';
+      preview.src = '';
+      preview.style.display = 'none';
+      if (label) label.textContent = defaultLabel;
+      if (btn) btn.disabled = true;
+      cancelBtn.style.display = 'none';
+    });
+  }
+
   function showPreview(file) {
     const reader = new FileReader();
     reader.onload = (e) => {
@@ -103,20 +114,10 @@ function initUploadZone() {
       preview.style.display = 'block';
       if (label) label.textContent = file.name;
       if (btn) btn.disabled = false;
+      if (cancelBtn) cancelBtn.style.display = 'inline-flex';
     };
     reader.readAsDataURL(file);
   }
-}
-
-/* ---- Sidebar Tab Switching ---- */
-function initTabs() {
-  const tabs = document.querySelectorAll('.tab-btn');
-  tabs.forEach((tab) => {
-    tab.addEventListener('click', () => {
-      tabs.forEach((t) => t.classList.remove('active'));
-      tab.classList.add('active');
-    });
-  });
 }
 
 /* ---- Copy Code Button ---- */
@@ -129,37 +130,14 @@ function initCopyBtn() {
   copyBtn.addEventListener('click', () => {
     const text = codeElem.textContent;
     navigator.clipboard.writeText(text).then(() => {
-      copyBtn.textContent = '✓ Copied!';
-      copyBtn.classList.add('copied');
-      showToast('Code copied to clipboard!');
+      copyBtn.textContent = 'Copied';
+      showToast('Code copied to clipboard.');
       setTimeout(() => {
-        copyBtn.textContent = '📋 Copy';
-        copyBtn.classList.remove('copied');
+        copyBtn.textContent = 'Copy';
       }, 2000);
     }).catch(() => {
-      showToast('Copy failed — please select manually.', 'error');
+      showToast('Copy failed. Please select and copy manually.');
     });
-  });
-}
-
-/* ---- HITL Table: Track edits & serialize for form ---- */
-function initHitlTable() {
-  const form = document.getElementById('regenerate-form');
-  if (!form) return;
-
-  form.addEventListener('submit', () => {
-    const rows = document.querySelectorAll('.hitl-table tbody tr');
-    const components = [];
-    rows.forEach((row) => {
-      const cells = row.querySelectorAll('td[data-field]');
-      const obj = {};
-      cells.forEach((cell) => {
-        obj[cell.dataset.field] = cell.textContent.trim();
-      });
-      components.push(obj);
-    });
-    const hidden = document.getElementById('components-json');
-    if (hidden) hidden.value = JSON.stringify(components);
   });
 }
 
@@ -183,7 +161,7 @@ function initAnalyzeForm() {
   form.addEventListener('submit', () => {
     if (btn) {
       btn.disabled = true;
-      btn.innerHTML = '⏳ Analyzing...';
+      btn.textContent = 'Analyzing...';
     }
     const overlay = document.getElementById('page-overlay');
     if (overlay) overlay.classList.add('active');
@@ -192,12 +170,10 @@ function initAnalyzeForm() {
 
 /* ---- Run everything on page load ---- */
 document.addEventListener('DOMContentLoaded', () => {
-  initThemeToggle();
+  initGridGlow();
   initProjectSearch();
   initUploadZone();
-  initTabs();
   initCopyBtn();
-  initHitlTable();
   initSlider();
   initAnalyzeForm();
 

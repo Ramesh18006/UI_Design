@@ -22,11 +22,13 @@ import os
 import sys
 import uuid
 import json
+import base64
 import shutil
 import zipfile
 import tempfile
 import subprocess
 import traceback
+from io import BytesIO
 from functools import wraps
 from datetime import datetime
 from pathlib import Path
@@ -35,6 +37,7 @@ from flask import (
     Flask, render_template, request, redirect, url_for,
     session, flash, send_file, jsonify
 )
+from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import generate_password_hash, check_password_hash
 from dotenv import load_dotenv
 
@@ -67,6 +70,7 @@ penpix_db.init_db()   # Create tables if they don't exist
 
 # ── Flask app setup ──────────────────────────────────────────────────────────
 app = Flask(__name__)
+app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
 
 # Secret key for session cookies — change this to something random in production!
 app.secret_key = os.getenv("FLASK_SECRET_KEY", "penpix-secret-change-me-2026")
@@ -121,15 +125,17 @@ def get_user_projects():
 def render_ui_screenshot(html_path: str, out_png_path: str) -> bool:
     """
     Render generated_ui.html into a crisp 1280x820 PNG image (ui_design.png)
-    using headless Chrome or Edge so the user gets an actual UI design image.
-    Returns True if screenshot succeeded.
+    using headless Chrome, Edge, or Linux Chromium so it works locally & in cloud.
     """
     browser_candidates = [
         r"C:\Program Files\Google\Chrome\Application\chrome.exe",
         r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
         r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        shutil.which("chromium"),
+        shutil.which("chromium-browser"),
+        shutil.which("google-chrome"),
     ]
-    browser = next((p for p in browser_candidates if os.path.exists(p)), None)
+    browser = next((p for p in browser_candidates if p and os.path.exists(p)), None)
     if not browser:
         return False
 
@@ -139,6 +145,18 @@ def render_ui_screenshot(html_path: str, out_png_path: str) -> bool:
         with tempfile.TemporaryDirectory() as tmp_profile:
             res = subprocess.run(
                 [
+                    browser,
+                    "--headless=new",
+                    "--disable-gpu",
+                    "--no-sandbox",
+                    "--disable-dev-shm-usage",
+                    f"--user-data-dir={tmp_profile}",
+                    "--window-size=1280,820",
+                    "--hide-scrollbars",
+                    "--virtual-time-budget=2500",
+                    f"--screenshot={abs_out}",
+                    file_url,
+                ] if os.name != "nt" else [
                     browser,
                     "--headless=new",
                     "--disable-gpu",
@@ -156,6 +174,58 @@ def render_ui_screenshot(html_path: str, out_png_path: str) -> bool:
     except Exception as exc:
         print(f"[WARN] UI screenshot render skipped: {exc}")
         return False
+
+
+def _encode_file_b64(path: str) -> str:
+    """Read a binary file and return base64 string, or '' if missing."""
+    if not path or not os.path.exists(path):
+        return ""
+    with open(path, "rb") as f:
+        return base64.b64encode(f.read()).decode("ascii")
+
+
+def _restore_session_from_db(session_id: str, proj: dict = None) -> bool:
+    """
+    If local session files were wiped (e.g. after cloud redeploy/restart),
+    reconstruct them cleanly from Neon Postgres project data.
+    """
+    sess_dir = get_session_dir(session_id)
+    meta_file = sess_dir / "meta.json"
+    if meta_file.exists():
+        return True
+
+    if proj is None:
+        proj = penpix_db.get_project_by_session(session_id, user_id=session.get("user_id"))
+    if not proj:
+        return False
+
+    html_code = proj.get("html_code") or ""
+    det_raw   = proj.get("detections_json") or "[]"
+    ui_b64    = proj.get("ui_design_b64") or ""
+
+    if html_code:
+        with open(sess_dir / "generated_ui.html", "w", encoding="utf-8") as f:
+            f.write(html_code)
+        with open(sess_dir / "html_code.txt", "w", encoding="utf-8") as f:
+            f.write(html_code)
+
+    with open(sess_dir / "detections.json", "w", encoding="utf-8") as f:
+        f.write(det_raw)
+
+    if ui_b64:
+        with open(sess_dir / "ui_design.png", "wb") as f:
+            f.write(base64.b64decode(ui_b64))
+
+    meta = {
+        "session_id": session_id,
+        "original_name": proj.get("name", "PenPix Sketch").replace("Sketch — ", ""),
+        "created_at": str(proj.get("created_at", "")),
+        "ocr_mode": "auto",
+        "status": "done",
+    }
+    with open(meta_file, "w", encoding="utf-8") as f:
+        json.dump(meta, f, indent=2)
+    return True
 
 
 def login_required(view_fn):
@@ -386,17 +456,21 @@ def analyze_run():
         with open(meta_file, "w") as f:
             json.dump(meta, f, indent=2)
 
-        # Save past record to user's history (Supabase or local SQLite)
+        # Save past record to Neon PostgreSQL (or local SQLite fallback)
         user_id = session.get("user_id")
         if user_id:
             project_name = f"Sketch — {meta['original_name']}"
+            ui_design_b64 = _encode_file_b64(ui_design_dest) if has_ui_design else ""
             penpix_db.save_project(
-                user_id      = user_id,
-                session_id   = sid,
-                name         = project_name,
-                sketch_path  = sketch_path,
-                html_path    = html_dest,
-                preview_path = ui_design_dest if has_ui_design else annotated_dest
+                user_id         = user_id,
+                session_id      = sid,
+                name            = project_name,
+                sketch_path     = sketch_path,
+                html_path       = html_dest,
+                preview_path    = ui_design_dest if has_ui_design else annotated_dest,
+                html_code       = html_code,
+                detections_json = json.dumps(detections_with_text),
+                ui_design_b64   = ui_design_b64,
             )
 
         # ── Success → go to results ────────────────────────────────
@@ -436,8 +510,11 @@ def results(session_id):
             real_sid = proj.get("session_id") or (Path(proj["html_path"]).parent.name if proj.get("html_path") else "")
             if real_sid:
                 session_id = real_sid
+                _restore_session_from_db(session_id, proj=proj)
                 sess_dir = SESSION_DIR / session_id
                 meta_file = sess_dir / "meta.json"
+    elif not meta_file.exists():
+        _restore_session_from_db(session_id)
 
     if not meta_file.exists():
         flash("Results not found. Session may have expired.")
@@ -486,6 +563,7 @@ def results(session_id):
 @login_required
 def preview_html(session_id):
     """Render the generated HTML page live in the browser."""
+    _restore_session_from_db(session_id)
     html_path = get_session_dir(session_id) / "generated_ui.html"
     if not html_path.exists():
         return "Generated UI not found", 404
@@ -496,6 +574,7 @@ def preview_html(session_id):
 @login_required
 def session_ui_design(session_id):
     """Serve the rendered PNG image of the generated UI design."""
+    _restore_session_from_db(session_id)
     img_path = get_session_dir(session_id) / "ui_design.png"
     if not img_path.exists():
         return "UI design image not found", 404
@@ -522,6 +601,7 @@ def session_image(session_id):
 @login_required
 def session_html(session_id):
     """Serve the generated HTML file for direct download."""
+    _restore_session_from_db(session_id)
     html_path = get_session_dir(session_id) / "generated_ui.html"
     if not html_path.exists():
         return "HTML file not found", 404
@@ -534,14 +614,17 @@ def session_html(session_id):
 @app.route("/project-image/<int:project_id>/preview")
 @login_required
 def project_image(project_id):
-    """Serve a saved project's preview thumbnail from the database."""
+    """Serve a saved project's preview thumbnail (disk or Neon DB base64)."""
     proj = penpix_db.get_project(project_id)
-    if not proj or proj.get("user_id") != session.get("user_id") or not proj.get("preview_path"):
+    if not proj or proj.get("user_id") != session.get("user_id"):
         return "Image not found", 404
-    if not os.path.exists(proj["preview_path"]):
-        return "Image not found", 404
-    mime = "image/png" if proj["preview_path"].lower().endswith(".png") else "image/jpeg"
-    return send_file(proj["preview_path"], mimetype=mime)
+    if proj.get("preview_path") and os.path.exists(proj["preview_path"]):
+        mime = "image/png" if proj["preview_path"].lower().endswith(".png") else "image/jpeg"
+        return send_file(proj["preview_path"], mimetype=mime)
+    if proj.get("ui_design_b64"):
+        raw = base64.b64decode(proj["ui_design_b64"])
+        return send_file(BytesIO(raw), mimetype="image/png")
+    return "Image not found", 404
 
 
 # ============================================================
@@ -612,11 +695,19 @@ def regenerate(session_id):
             f.write(html_code)
 
         ui_design_dest = str(sess_dir / "ui_design.png")
-        render_ui_screenshot(html_dest, ui_design_dest)
+        has_ui_design = render_ui_screenshot(html_dest, ui_design_dest)
 
         # Save updated detections
+        det_json_str = json.dumps(merged_components, indent=2)
         with open(sess_dir / "detections.json", "w", encoding="utf-8") as f:
-            json.dump(merged_components, f, indent=2)
+            f.write(det_json_str)
+
+        penpix_db.update_project_by_session(
+            session_id      = session_id,
+            html_code       = html_code,
+            detections_json = det_json_str,
+            ui_design_b64   = _encode_file_b64(ui_design_dest) if has_ui_design else "",
+        )
 
         return redirect(url_for("results", session_id=session_id))
 
@@ -638,6 +729,7 @@ def export_zip(session_id):
       - index.html     (the generated Tailwind HTML)
       - README.txt     (summary of detected components)
     """
+    _restore_session_from_db(session_id)
     sess_dir  = get_session_dir(session_id)
     meta_file = sess_dir / "meta.json"
 
@@ -727,7 +819,11 @@ def login_google():
         return redirect("http://localhost:5000/login/google")
 
     try:
-        redirect_uri = "http://localhost:5000/auth/google/callback"
+        public_base = os.getenv("PUBLIC_URL", "").strip().rstrip("/")
+        if public_base:
+            redirect_uri = f"{public_base}/auth/google/callback"
+        else:
+            redirect_uri = "http://localhost:5000/auth/google/callback"
         return google_oauth_client.authorize_redirect(redirect_uri)
     except Exception as e:
         flash(f"Login error: {str(e)}")

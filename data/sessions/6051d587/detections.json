@@ -1,0 +1,54 @@
+[
+  {
+    "type": "heading",
+    "confidence": 0.33,
+    "box": [
+      121,
+      37,
+      173,
+      59
+    ],
+    "text": "0000",
+    "source": "EasyOCR",
+    "id": 1
+  },
+  {
+    "type": "heading",
+    "confidence": 0.291,
+    "box": [
+      322,
+      38,
+      356,
+      54
+    ],
+    "text": "LONS",
+    "source": "EasyOCR",
+    "id": 2
+  },
+  {
+    "type": "image",
+    "confidence": 0.641,
+    "box": [
+      6,
+      118,
+      44,
+      188
+    ],
+    "text": "",
+    "source": "YOLO+EasyOCR",
+    "id": 3
+  },
+  {
+    "type": "heading",
+    "confidence": 0.812,
+    "box": [
+      306,
+      188,
+      367,
+      214
+    ],
+    "text": "Process",
+    "source": "EasyOCR",
+    "id": 4
+  }
+]

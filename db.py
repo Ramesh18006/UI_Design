@@ -1,14 +1,20 @@
 """
 db.py — User & Past-Records Database Helper for PenPix
 =====================================================
-Automatically uses Supabase (via REST API) when SUPABASE_URL and SUPABASE_KEY
-are set in UI_Design/.env, and falls back seamlessly to local SQLite
-(UI_Design/data/penpix_users.db) when offline or not configured.
+Uses Neon PostgreSQL (when DATABASE_URL is set in .env or environment),
+and falls back cleanly to local SQLite (UI_Design/data/penpix_users.db)
+when DATABASE_URL is not configured.
+
+Stores:
+  - Registered users (Email/Password + Google OAuth)
+  - Past records per user (including html_code, detections_json, and
+    ui_design_b64 so cloud deployments never lose data on server restarts)
 """
 
 import os
+import ssl
 import sqlite3
-import requests
+from urllib.parse import urlparse
 from dotenv import load_dotenv
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -17,52 +23,48 @@ load_dotenv(os.path.join(BASE_DIR, ".env"))
 DB_PATH = os.path.join(BASE_DIR, "data", "penpix_users.db")
 
 
-def _supabase_config():
-    """Return (url, key) if Supabase is configured in .env, else (None, None)."""
-    url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
-    key = (
-        os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
-        or os.getenv("SUPABASE_KEY", "").strip()
+def get_database_url():
+    """Return Neon/PostgreSQL connection URL if set, else empty string."""
+    return (
+        os.getenv("DATABASE_URL", "").strip()
+        or os.getenv("NEON_DATABASE_URL", "").strip()
     )
-    if url and key:
-        return url, key
-    return None, None
 
 
-def is_supabase_enabled():
-    """True when SUPABASE_URL and SUPABASE_KEY are present in .env."""
-    url, key = _supabase_config()
-    return bool(url and key)
+def is_neon_enabled():
+    """True when a Neon / PostgreSQL DATABASE_URL is configured."""
+    url = get_database_url()
+    return url.startswith("postgres://") or url.startswith("postgresql://")
 
 
-def _sb_headers(key, prefer="return=representation"):
-    return {
-        "apikey": key,
-        "Authorization": f"Bearer {key}",
-        "Content-Type": "application/json",
-        "Prefer": prefer,
-    }
+def _pg_connect():
+    """Open an SSL PostgreSQL connection to Neon using pure-Python pg8000."""
+    import pg8000.dbapi
 
+    raw_url = get_database_url()
+    parsed = urlparse(raw_url)
+    dbname = parsed.path.lstrip("/") or "neondb"
 
-def _sb_request(method, table, params=None, json_data=None):
-    """Send a REST request to Supabase PostgREST (/rest/v1/<table>)."""
-    url, key = _supabase_config()
-    endpoint = f"{url}/rest/v1/{table}"
-    resp = requests.request(
-        method,
-        endpoint,
-        headers=_sb_headers(key),
-        params=params,
-        json=json_data,
-        timeout=12,
+    ssl_ctx = ssl.create_default_context()
+    return pg8000.dbapi.connect(
+        user=parsed.username,
+        password=parsed.password,
+        host=parsed.hostname,
+        port=parsed.port or 5432,
+        database=dbname,
+        ssl_context=ssl_ctx,
+        timeout=15,
     )
-    if resp.status_code >= 400:
-        raise RuntimeError(f"Supabase error ({resp.status_code}): {resp.text[:250]}")
-    return resp.json() if resp.text.strip() else []
+
+
+def _pg_rows_to_dicts(cursor):
+    """Convert pg8000 cursor results into a list of dicts."""
+    cols = [desc[0] for desc in cursor.description]
+    return [dict(zip(cols, row)) for row in cursor.fetchall()]
 
 
 # ============================================================
-# LOCAL SQLITE CONNECTION & MIGRATION
+# LOCAL SQLITE CONNECTION
 # ============================================================
 
 def get_connection():
@@ -73,12 +75,53 @@ def get_connection():
     return conn
 
 
+# ============================================================
+# SCHEMA INITIALIZATION (Neon Postgres + Local SQLite)
+# ============================================================
+
 def init_db():
-    """Initialize SQLite tables (used locally or as automatic fallback)."""
-    if is_supabase_enabled():
-        print("[DB] Supabase backend active:", _supabase_config()[0])
+    """Create tables automatically in Neon Postgres or local SQLite."""
+    if is_neon_enabled():
+        conn = _pg_connect()
+        try:
+            cur = conn.cursor()
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS penpix_users (
+                    id            SERIAL PRIMARY KEY,
+                    google_sub    TEXT UNIQUE,
+                    email         TEXT UNIQUE NOT NULL,
+                    name          TEXT NOT NULL,
+                    password_hash TEXT,
+                    avatar_url    TEXT DEFAULT '',
+                    created_at    TIMESTAMPTZ DEFAULT NOW()
+                )
+            """)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS penpix_projects (
+                    id              SERIAL PRIMARY KEY,
+                    user_id         INTEGER NOT NULL REFERENCES penpix_users(id) ON DELETE CASCADE,
+                    session_id      TEXT NOT NULL,
+                    name            TEXT NOT NULL,
+                    sketch_path     TEXT,
+                    html_path       TEXT,
+                    preview_path    TEXT,
+                    html_code       TEXT,
+                    detections_json TEXT,
+                    ui_design_b64   TEXT,
+                    created_at      TIMESTAMPTZ DEFAULT NOW()
+                )
+            """)
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_penpix_projects_user
+                ON penpix_projects(user_id, created_at DESC)
+            """)
+            conn.commit()
+            print("[DB] Connected to Neon PostgreSQL successfully.")
+        finally:
+            conn.close()
         return
 
+    # Local SQLite fallback
     conn = get_connection()
     cursor = conn.cursor()
 
@@ -96,24 +139,26 @@ def init_db():
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS projects (
-            id           INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id      INTEGER NOT NULL REFERENCES users(id),
-            session_id   TEXT,
-            name         TEXT NOT NULL,
-            created_at   TEXT DEFAULT (datetime('now')),
-            sketch_path  TEXT,
-            html_path    TEXT,
-            preview_path TEXT
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id         INTEGER NOT NULL REFERENCES users(id),
+            session_id      TEXT,
+            name            TEXT NOT NULL,
+            created_at      TEXT DEFAULT (datetime('now')),
+            sketch_path     TEXT,
+            html_path       TEXT,
+            preview_path    TEXT,
+            html_code       TEXT,
+            detections_json TEXT,
+            ui_design_b64   TEXT
         )
     """)
 
-    # Safely migrate older local penpix_users.db schemas
+    # Safely migrate older local schemas
     user_info = cursor.execute("PRAGMA table_info(users)").fetchall()
     user_cols = {r["name"] for r in user_info}
     google_sub_notnull = any(r["name"] == "google_sub" and r["notnull"] == 1 for r in user_info)
 
     if google_sub_notnull:
-        # Rebuild users table so email/password accounts can have google_sub = NULL
         cursor.execute("""
             CREATE TABLE users_new (
                 id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -137,8 +182,9 @@ def init_db():
         cursor.execute("ALTER TABLE users ADD COLUMN password_hash TEXT")
 
     proj_cols = {r["name"] for r in cursor.execute("PRAGMA table_info(projects)").fetchall()}
-    if "session_id" not in proj_cols:
-        cursor.execute("ALTER TABLE projects ADD COLUMN session_id TEXT")
+    for col_name in ("session_id", "html_code", "detections_json", "ui_design_b64"):
+        if col_name not in proj_cols:
+            cursor.execute(f"ALTER TABLE projects ADD COLUMN {col_name} TEXT")
 
     conn.commit()
     conn.close()
@@ -152,9 +198,15 @@ def init_db():
 def get_user_by_email(email: str):
     """Fetch a user dict by normalized email, or None."""
     norm = email.strip().lower()
-    if is_supabase_enabled():
-        rows = _sb_request("GET", "penpix_users", params={"email": f"eq.{norm}", "limit": 1})
-        return rows[0] if rows else None
+    if is_neon_enabled():
+        conn = _pg_connect()
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT * FROM penpix_users WHERE lower(email) = %s LIMIT 1", (norm,))
+            rows = _pg_rows_to_dicts(cur)
+            return rows[0] if rows else None
+        finally:
+            conn.close()
 
     conn = get_connection()
     row = conn.execute("SELECT * FROM users WHERE lower(email) = ?", (norm,)).fetchone()
@@ -164,9 +216,15 @@ def get_user_by_email(email: str):
 
 def get_user_by_id(user_id: int):
     """Fetch a user dict by primary ID, or None."""
-    if is_supabase_enabled():
-        rows = _sb_request("GET", "penpix_users", params={"id": f"eq.{user_id}", "limit": 1})
-        return rows[0] if rows else None
+    if is_neon_enabled():
+        conn = _pg_connect()
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT * FROM penpix_users WHERE id = %s LIMIT 1", (user_id,))
+            rows = _pg_rows_to_dicts(cur)
+            return rows[0] if rows else None
+        finally:
+            conn.close()
 
     conn = get_connection()
     row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
@@ -179,18 +237,20 @@ def create_email_user(name: str, email: str, password_hash: str):
     norm = email.strip().lower()
     clean_name = name.strip() or norm.split("@")[0]
 
-    if is_supabase_enabled():
-        rows = _sb_request(
-            "POST",
-            "penpix_users",
-            json_data={
-                "name": clean_name,
-                "email": norm,
-                "password_hash": password_hash,
-                "avatar_url": "",
-            },
-        )
-        return rows[0]
+    if is_neon_enabled():
+        conn = _pg_connect()
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                """INSERT INTO penpix_users (name, email, password_hash, avatar_url)
+                   VALUES (%s, %s, %s, %s) RETURNING *""",
+                (clean_name, norm, password_hash, ""),
+            )
+            user = _pg_rows_to_dicts(cur)[0]
+            conn.commit()
+            return user
+        finally:
+            conn.close()
 
     conn = get_connection()
     cur = conn.cursor()
@@ -210,31 +270,37 @@ def get_or_create_google_user(google_sub: str, email: str, name: str, avatar_url
     norm = email.strip().lower()
     clean_name = (name or norm.split("@")[0]).strip()
 
-    if is_supabase_enabled():
-        rows = _sb_request("GET", "penpix_users", params={"google_sub": f"eq.{google_sub}", "limit": 1})
-        if rows:
-            return rows[0]
-        # Link existing email user if they registered with email first
-        existing = get_user_by_email(norm)
-        if existing:
-            updated = _sb_request(
-                "PATCH",
-                "penpix_users",
-                params={"id": f"eq.{existing['id']}"},
-                json_data={"google_sub": google_sub, "avatar_url": avatar_url or existing.get("avatar_url", "")},
+    if is_neon_enabled():
+        conn = _pg_connect()
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT * FROM penpix_users WHERE google_sub = %s LIMIT 1", (google_sub,))
+            rows = _pg_rows_to_dicts(cur)
+            if rows:
+                return rows[0]
+
+            cur.execute("SELECT * FROM penpix_users WHERE lower(email) = %s LIMIT 1", (norm,))
+            existing = _pg_rows_to_dicts(cur)
+            if existing:
+                cur.execute(
+                    """UPDATE penpix_users SET google_sub = %s, avatar_url = %s
+                       WHERE id = %s RETURNING *""",
+                    (google_sub, avatar_url or existing[0].get("avatar_url", ""), existing[0]["id"]),
+                )
+                user = _pg_rows_to_dicts(cur)[0]
+                conn.commit()
+                return user
+
+            cur.execute(
+                """INSERT INTO penpix_users (google_sub, email, name, avatar_url)
+                   VALUES (%s, %s, %s, %s) RETURNING *""",
+                (google_sub, norm, clean_name, avatar_url or ""),
             )
-            return updated[0] if updated else existing
-        created = _sb_request(
-            "POST",
-            "penpix_users",
-            json_data={
-                "google_sub": google_sub,
-                "email": norm,
-                "name": clean_name,
-                "avatar_url": avatar_url or "",
-            },
-        )
-        return created[0]
+            user = _pg_rows_to_dicts(cur)[0]
+            conn.commit()
+            return user
+        finally:
+            conn.close()
 
     conn = get_connection()
     cur = conn.cursor()
@@ -266,32 +332,53 @@ def get_or_create_google_user(google_sub: str, email: str, name: str, avatar_url
 
 
 # ============================================================
-# PROJECT HISTORY HELPERS
+# PROJECT HISTORY HELPERS (Past Records)
 # ============================================================
 
-def save_project(user_id: int, session_id: str, name: str, sketch_path: str, html_path: str, preview_path: str):
-    """Save a generated UI project for a registered user."""
-    if is_supabase_enabled():
-        rows = _sb_request(
-            "POST",
-            "penpix_projects",
-            json_data={
-                "user_id": user_id,
-                "session_id": session_id,
-                "name": name,
-                "sketch_path": sketch_path,
-                "html_path": html_path,
-                "preview_path": preview_path,
-            },
-        )
-        return rows[0]["id"] if rows else None
+def save_project(
+    user_id: int,
+    session_id: str,
+    name: str,
+    sketch_path: str = "",
+    html_path: str = "",
+    preview_path: str = "",
+    html_code: str = "",
+    detections_json: str = "[]",
+    ui_design_b64: str = "",
+):
+    """Save a generated UI project for a registered user (including cloud payload)."""
+    if is_neon_enabled():
+        conn = _pg_connect()
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                """INSERT INTO penpix_projects
+                   (user_id, session_id, name, sketch_path, html_path, preview_path,
+                    html_code, detections_json, ui_design_b64)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                   RETURNING id""",
+                (
+                    user_id, session_id, name, sketch_path, html_path, preview_path,
+                    html_code, detections_json, ui_design_b64,
+                ),
+            )
+            pid = cur.fetchone()[0]
+            conn.commit()
+            return pid
+        finally:
+            conn.close()
 
     conn = get_connection()
     cur = conn.cursor()
     cur.execute(
-        """INSERT INTO projects (user_id, session_id, name, sketch_path, html_path, preview_path)
-           VALUES (?, ?, ?, ?, ?, ?)""",
-        (user_id, session_id, name, sketch_path, html_path, preview_path),
+        """INSERT INTO projects
+           (user_id, session_id, name, sketch_path, html_path, preview_path,
+            html_code, detections_json, ui_design_b64)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            user_id, session_id, name, sketch_path, html_path, preview_path,
+            html_code, detections_json, ui_design_b64,
+        ),
     )
     conn.commit()
     pid = cur.lastrowid
@@ -299,18 +386,60 @@ def save_project(user_id: int, session_id: str, name: str, sketch_path: str, htm
     return pid
 
 
+def update_project_by_session(session_id: str, html_code: str, detections_json: str, ui_design_b64: str = ""):
+    """Update saved HTML, components, and UI screenshot when the user regenerates."""
+    if is_neon_enabled():
+        conn = _pg_connect()
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                """UPDATE penpix_projects
+                   SET html_code = %s, detections_json = %s, ui_design_b64 = %s
+                   WHERE session_id = %s""",
+                (html_code, detections_json, ui_design_b64, session_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return
+
+    conn = get_connection()
+    conn.execute(
+        """UPDATE projects
+           SET html_code = ?, detections_json = ?, ui_design_b64 = ?
+           WHERE session_id = ?""",
+        (html_code, detections_json, ui_design_b64, session_id),
+    )
+    conn.commit()
+    conn.close()
+
+
 def get_user_projects(user_id: int):
     """Return all past records belonging to this user, newest first."""
-    if is_supabase_enabled():
-        return _sb_request(
-            "GET",
-            "penpix_projects",
-            params={"user_id": f"eq.{user_id}", "order": "created_at.desc"},
-        )
+    if is_neon_enabled():
+        conn = _pg_connect()
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                """SELECT id, user_id, session_id, name, preview_path,
+                          (ui_design_b64 IS NOT NULL AND ui_design_b64 <> '') AS has_preview,
+                          to_char(created_at, 'YYYY-MM-DD HH24:MI:SS') AS created_at
+                   FROM penpix_projects
+                   WHERE user_id = %s
+                   ORDER BY created_at DESC""",
+                (user_id,),
+            )
+            return _pg_rows_to_dicts(cur)
+        finally:
+            conn.close()
 
     conn = get_connection()
     rows = conn.execute(
-        "SELECT * FROM projects WHERE user_id = ? ORDER BY created_at DESC",
+        """SELECT id, user_id, session_id, name, preview_path, created_at,
+                  CASE WHEN ui_design_b64 IS NOT NULL AND ui_design_b64 <> '' THEN 1 ELSE 0 END AS has_preview
+           FROM projects
+           WHERE user_id = ?
+           ORDER BY created_at DESC""",
         (user_id,),
     ).fetchall()
     conn.close()
@@ -319,11 +448,47 @@ def get_user_projects(user_id: int):
 
 def get_project(project_id: int):
     """Get a single project by ID, or None."""
-    if is_supabase_enabled():
-        rows = _sb_request("GET", "penpix_projects", params={"id": f"eq.{project_id}", "limit": 1})
-        return rows[0] if rows else None
+    if is_neon_enabled():
+        conn = _pg_connect()
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT * FROM penpix_projects WHERE id = %s LIMIT 1", (project_id,))
+            rows = _pg_rows_to_dicts(cur)
+            return rows[0] if rows else None
+        finally:
+            conn.close()
 
     conn = get_connection()
     row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def get_project_by_session(session_id: str, user_id: int = None):
+    """Fetch a project by its session_id (optionally filtered by user_id)."""
+    if is_neon_enabled():
+        conn = _pg_connect()
+        try:
+            cur = conn.cursor()
+            if user_id is not None:
+                cur.execute(
+                    "SELECT * FROM penpix_projects WHERE session_id = %s AND user_id = %s LIMIT 1",
+                    (session_id, user_id),
+                )
+            else:
+                cur.execute("SELECT * FROM penpix_projects WHERE session_id = %s LIMIT 1", (session_id,))
+            rows = _pg_rows_to_dicts(cur)
+            return rows[0] if rows else None
+        finally:
+            conn.close()
+
+    conn = get_connection()
+    if user_id is not None:
+        row = conn.execute(
+            "SELECT * FROM projects WHERE session_id = ? AND user_id = ? LIMIT 1",
+            (session_id, user_id),
+        ).fetchone()
+    else:
+        row = conn.execute("SELECT * FROM projects WHERE session_id = ? LIMIT 1", (session_id,)).fetchone()
     conn.close()
     return dict(row) if row else None

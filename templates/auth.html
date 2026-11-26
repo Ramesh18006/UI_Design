@@ -11,17 +11,12 @@
 {% block body %}
 <div class="auth-page dot-grid">
 
-  <!-- Top-right theme switcher -->
-  <div class="auth-topbar">
-    <button type="button" class="theme-toggle" data-theme-toggle>🌙 Dark</button>
-  </div>
-
   <div class="auth-card">
     <!-- Logo -->
     <div class="auth-brand">
-      <div class="logo-badge">
-        <img src="{{ url_for('static', filename='images/logo.jpg') }}" alt="PenPix Logo" style="width:150px;display:block;" />
-      </div>
+      <a href="/" class="logo-link">
+        <img src="{{ url_for('static', filename='images/logo.jpg') }}" alt="PenPix Logo" />
+      </a>
     </div>
 
     <h1 class="auth-title">Welcome to PenPix</h1>
@@ -29,7 +24,7 @@
       Sign in or create an account to upload sketches and save your UI designs.
     </p>
 
-    <!-- Mode Tabs: Sign In / Register -->
+    <!-- Mode Tabs: Sign In / Create Account -->
     <div class="auth-tabs">
       <button type="button"
               class="auth-tab {% if mode != 'register' %}active{% endif %}"
@@ -85,25 +80,16 @@
 
     <!-- Google Sign-In -->
     <a href="/login/google" class="google-login-btn">
-      <svg width="18" height="18" viewBox="0 0 48 48">
-        <path fill="#4285F4" d="M44.5 20H24v8.5h11.7C34.1 33.9 29.5 37 24 37c-7.2 0-13-5.8-13-13s5.8-13 13-13c3.1 0 5.9 1.1 8.1 2.9l6-6C34.6 5.1 29.6 3 24 3 12.4 3 3 12.4 3 24s9.4 21 21 21c10.9 0 20-7.9 20-21 0-1.4-.1-2.7-.5-4z"/>
-        <path fill="#34A853" d="M6.3 14.7l7 5.1C15 16.2 19.2 13 24 13c3.1 0 5.9 1.1 8.1 2.9l6-6C34.6 5.1 29.6 3 24 3c-7.6 0-14.1 4.3-17.7 10.7z"/>
-        <path fill="#FBBC05" d="M24 45c5.4 0 10.3-1.8 14.1-4.9l-6.5-5.3C29.6 36.4 26.9 37 24 37c-5.4 0-10-3.5-11.7-8.3l-7 5.4C8.9 41 15.9 45 24 45z"/>
-        <path fill="#EA4335" d="M44.5 20H24v8.5h11.7c-.8 2.2-2.2 4.1-4 5.5l6.5 5.3C41.8 36.2 45 30.6 45 24c0-1.4-.1-2.7-.5-4z"/>
-      </svg>
       Continue with Google
     </a>
 
-    <!-- Flash errors/notices -->
-    {% with messages = get_flashed_messages(with_categories=true) %}
-      {% for category, message in messages %}
-        <div class="flash-banner {% if category == 'success' %}success{% endif %}">
-          {{ message }}
-        </div>
+    {% with messages = get_flashed_messages() %}
+      {% for message in messages %}
+        <div class="flash-banner">{{ message }}</div>
       {% endfor %}
     {% endwith %}
-
   </div>
+
 </div>
 {% endblock %}
 
