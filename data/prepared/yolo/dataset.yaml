@@ -1,13 +1,14 @@
-# DrawX: Hand-Drawn Sketch to UI Object Detection Dataset
+# DrawX UI Detection Dataset Configuration (Merged + Paper Realistic)
 path: C:/Users/moort/OneDrive/Desktop/HAI(DrawX)/UI_Design/data/prepared/yolo
 train: images/train
-val: images/val
-test: images/test
+val:   images/val
+test:  images/test
 
-nc: 5
+nc: 6
 names:
   0: button
   1: heading
   2: text
   3: image
   4: input
+  5: card

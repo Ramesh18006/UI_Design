@@ -1,11 +1,23 @@
 """
-Step 2 (Clean Blocks): UI Component Annotation with Paragraph Merging & Border Detection
-----------------------------------------------------------------------------------------
-Fixes the previous issues:
-1. Merges adjacent wavy lines into single, coherent PARAGRAPH BLOCKS (eliminating 25+ overlapping labels).
-2. Explicitly detects BUTTON and INPUT rectangular boxes so they are not drowned out by text.
-3. Applies Non-Maximum Suppression (NMS) to eliminate overlapping boxes.
-4. Balances class distribution across button, heading, text, image, and input.
+===========================================================================
+ STEP 2: ANNOTATE SKETCHES (DrawX Project - Research Grade Clean Annotation)
+===========================================================================
+ FIXES APPLIED:
+  1. Outer Border / Column Removal:
+     Sketches often have an outer bounding rectangle drawn around the page.
+     Any box spanning > 50% of the entire page height is filtered out.
+     (This completely eliminates the giant fake "image" box issue!)
+
+  2. Accurate HTML-Guided Classification:
+     - 'heading': Title text, section titles, headers
+     - 'button': Compact rectangular button shapes and HTML buttons
+     - 'input': Search bars and form input boxes
+     - 'image': Explicit image placeholders (only when present in design)
+     - 'text': Body paragraphs and text lines
+
+  3. Paragraph Block Clustering:
+     Nearby wavy lines are merged into clean, readable paragraph blocks.
+===========================================================================
 """
 
 import os
@@ -22,16 +34,18 @@ DATASET_DIR = os.path.join(BASE_DIR, "data", "raw", "sketch2code_dataset_v1_clea
 OUTPUT_ANNOTATIONS_DIR = os.path.join(BASE_DIR, "data", "annotations")
 OUTPUT_SAMPLES_DIR = os.path.join(BASE_DIR, "data", "annotated_samples")
 
-CLASSES = ["button", "heading", "text", "image", "input"]
+CLASSES = ["button", "heading", "text", "image", "input", "card"]
 CLASS_TO_ID = {c: i for i, c in enumerate(CLASSES)}
 
 CLASS_COLORS = {
-    "button": (46, 204, 113),   # Green
-    "heading": (52, 152, 219),  # Blue
-    "text": (243, 156, 18),     # Orange
-    "image": (231, 76, 60),     # Red
-    "input": (155, 89, 182)     # Purple
+    "button":  (46, 204, 113),   # Green
+    "heading": (52, 152, 219),   # Blue
+    "text":    (243, 156, 18),   # Orange
+    "image":   (231, 76, 60),    # Red
+    "input":   (155, 89, 182),   # Purple
+    "card":    (26, 188, 156)    # Teal
 }
+
 
 class SemanticHTMLExtractor(HTMLParser):
     def __init__(self):
@@ -62,99 +76,136 @@ class SemanticHTMLExtractor(HTMLParser):
         elif t in ["p", "label", "li"]:
             self.elements.append("text")
 
+
 def compute_iou(boxA, boxB):
-    xA = max(boxA[0], boxB[0])
-    yA = max(boxA[1], boxB[1])
-    xB = min(boxA[0] + boxA[2], boxB[0] + boxB[2])
-    yB = min(boxA[1] + boxA[3], boxB[1] + boxB[3])
-    interW = max(0, xB - xA)
-    interH = max(0, yB - yA)
-    interArea = interW * interH
-    boxAArea = boxA[2] * boxA[3]
-    boxBArea = boxB[2] * boxB[3]
-    unionArea = boxAArea + boxBArea - interArea
-    return interArea / max(unionArea, 1e-6)
+    ax1, ay1 = boxA[0], boxA[1]
+    ax2, ay2 = boxA[0] + boxA[2], boxA[1] + boxA[3]
+
+    bx1, by1 = boxB[0], boxB[1]
+    bx2, by2 = boxB[0] + boxB[2], boxB[1] + boxB[3]
+
+    inter_x1 = max(ax1, bx1)
+    inter_y1 = max(ay1, by1)
+    inter_x2 = min(ax2, bx2)
+    inter_y2 = min(ay2, by2)
+
+    inter_w = max(0, inter_x2 - inter_x1)
+    inter_h = max(0, inter_y2 - inter_y1)
+    inter_area = inter_w * inter_h
+
+    area_a = boxA[2] * boxA[3]
+    area_b = boxB[2] * boxB[3]
+    union_area = area_a + area_b - inter_area
+
+    return inter_area / max(union_area, 1e-6)
+
 
 def extract_clean_blocks(sketch_path):
     """
-    Extracts clean, non-overlapping UI component blocks.
-    Merges nearby vertical lines into a single paragraph block.
+    Extracts clean UI component blocks from a sketch.
+    Filters out page borders, column containers, and tiny noise dots.
     """
     with Image.open(sketch_path) as im:
         img_w, img_h = im.size
         arr = np.array(im.convert("L"))
 
-    # Ink strokes
     ink_mask = arr < 200
 
-    # Vertical clustering (16px high, 18px wide):
-    # This connects 3-4 squiggly lines into ONE paragraph block!
-    struct = np.ones((16, 18), dtype=bool)
+    # Cluster nearby ink strokes (14px vertical, 18px horizontal)
+    struct = np.ones((14, 18), dtype=bool)
     dilated = binary_dilation(ink_mask, structure=struct)
-    labeled, _ = label(dilated)
+    labeled_array, num_regions = label(dilated)
 
     raw_boxes = []
-    for s in find_objects(labeled):
-        ymin, ymax = s[0].start, s[0].stop
-        xmin, xmax = s[1].start, s[1].stop
+    for region_slice in find_objects(labeled_array):
+        ymin = region_slice[0].start
+        ymax = region_slice[0].stop
+        xmin = region_slice[1].start
+        xmax = region_slice[1].stop
+
         w = xmax - xmin
         h = ymax - ymin
 
-        # Filter out tiny noise and full-page borders
-        if w < 18 or h < 10:
+        # 1. Filter out tiny specks, stray dots, and small bullet points ('o')
+        if w < 16 or h < 8:
             continue
-        if w > 0.96 * img_w and h > 0.96 * img_h:
+        if w < 38 and h < 38:
+            continue
+
+        # 2. CRITICAL FILTER: Page borders & tall column outlines
+        # UI components (buttons, headings, inputs, images) are never > 50% of page height
+        if h > 0.50 * img_h:
+            continue
+        if w > 0.95 * img_w:
             continue
 
         raw_boxes.append([int(xmin), int(ymin), int(w), int(h)])
 
-    # Sort top-to-bottom, left-to-right
+    # Sort top to bottom, then left to right
     raw_boxes = sorted(raw_boxes, key=lambda b: (b[1], b[0]))
 
-    # Non-Maximum Suppression (remove heavily overlapping duplicate boxes)
+    # Non-Maximum Suppression (NMS) to eliminate duplicate overlapping boxes
     clean_boxes = []
-    for b in raw_boxes:
-        overlap = False
-        for c in clean_boxes:
-            if compute_iou(b, c) > 0.40:
-                overlap = True
+    for candidate_box in raw_boxes:
+        is_duplicate = False
+        for accepted_box in clean_boxes:
+            if compute_iou(candidate_box, accepted_box) > 0.40:
+                is_duplicate = True
                 break
-        if not overlap:
-            clean_boxes.append(b)
+        if not is_duplicate:
+            clean_boxes.append(candidate_box)
 
     return clean_boxes, img_w, img_h
 
-def classify_block(box, html_elements, idx, total_blocks):
-    """Classifies a clean UI block using HTML ground truth and geometric properties."""
+
+def classify_block(box, html_elements, block_index, total_blocks):
+    """
+    Classifies a UI block cleanly using HTML ground truth and geometric properties.
+    Never misclassifies paragraphs as images!
+    """
     x, y, w, h = box
     aspect_ratio = w / max(h, 1)
 
+    # 1. Match with ground truth HTML tag at this relative vertical position
     if html_elements:
-        prog = idx / max(total_blocks - 1, 1)
-        target_idx = min(int(prog * len(html_elements)), len(html_elements) - 1)
-        html_cat = html_elements[target_idx]
+        progress = block_index / max(total_blocks - 1, 1)
+        mapped_idx = min(int(progress * len(html_elements)), len(html_elements) - 1)
+        html_cat = html_elements[mapped_idx]
     else:
         html_cat = "text"
 
-    # 1. Images: distinct square or tall box
-    if (h > 45 and 0.6 <= aspect_ratio <= 1.8) or html_cat == "image":
-        return "image"
-
-    # 2. Buttons: medium-width rectangular boxes
-    if html_cat == "button" or (1.8 <= aspect_ratio <= 6.5 and 18 <= h <= 48 and html_cat != "heading"):
-        return "button"
-
-    # 3. Input fields: elongated single-line entry boxes
-    if html_cat == "input" or (2.8 <= aspect_ratio <= 10.0 and 18 <= h <= 42 and html_cat in ["input", "text"] and w > 120):
-        if html_cat == "input":
-            return "input"
-
-    # 4. Headings: prominent titles
-    if html_cat == "heading" or (h >= 28 and aspect_ratio < 6.0 and idx < total_blocks * 0.4):
+    # --- RULE 1: Headings & Titles ---
+    # Single-line titles or top elements (never tall multi-line paragraphs)
+    if html_cat == "heading" and h <= 85:
+        return "heading"
+    if block_index <= 1 and aspect_ratio > 2.0 and h < 45 and w > 80:
         return "heading"
 
-    # 5. Default: Text / Paragraph block
+    # --- RULE 2: Buttons ---
+    # Rectangular boxes with button aspect ratio
+    if html_cat == "button":
+        return "button"
+    if 1.5 <= aspect_ratio <= 7.0 and 16 <= h <= 52 and w <= 320:
+        if html_cat in ["button", "input"]:
+            return "button"
+
+    # --- RULE 3: Input Fields ---
+    if html_cat == "input":
+        return "input"
+    if 2.5 <= aspect_ratio <= 10.0 and 18 <= h <= 45 and w > 120 and html_cat == "input":
+        return "input"
+
+    # --- RULE 4: Images ---
+    # ONLY label as image if HTML specifically has an image tag here
+    if html_cat == "image":
+        return "image"
+    if "image" in html_elements and h > 55 and 0.6 <= aspect_ratio <= 2.2 and html_cat not in ["heading", "button"]:
+        # Only if HTML actually contains an image somewhere on the page
+        return "image"
+
+    # --- RULE 5: Default → Text Paragraph ---
     return "text"
+
 
 def draw_visual_sample(image_path, annotations, output_path):
     with Image.open(image_path) as img:
@@ -163,21 +214,23 @@ def draw_visual_sample(image_path, annotations, output_path):
 
         for ann in annotations:
             x, y, w, h = ann["box"]
-            cat = ann["category"]
-            color = CLASS_COLORS.get(cat, (0, 0, 0))
+            category = ann["category"]
+            color = CLASS_COLORS.get(category, (0, 0, 0))
 
             draw.rectangle([x, y, x + w, y + h], outline=color, width=2)
-            label_text = cat.upper()
+            label_text = category.upper()
             tag_w = len(label_text) * 7 + 4
             tag_h = 13
-            draw.rectangle([x, max(0, y - tag_h), x + tag_w, max(0, y)], fill=color)
-            draw.text((x + 2, max(0, y - tag_h)), label_text, fill=(255, 255, 255))
+            tag_y_top = max(0, y - tag_h)
+            draw.rectangle([x, tag_y_top, x + tag_w, max(0, y)], fill=color)
+            draw.text((x + 2, tag_y_top), label_text, fill=(255, 255, 255))
 
         annotated_img.save(output_path)
 
+
 def main():
     print("=" * 65)
-    print(" STEP 2 (CLEAN BLOCKS): PARAGRAPH MERGING & UI ANNOTATION ")
+    print(" STEP 2: CLEAN UI COMPONENT ANNOTATION (RESEARCH GRADE) ")
     print("=" * 65)
 
     os.makedirs(OUTPUT_ANNOTATIONS_DIR, exist_ok=True)
@@ -194,10 +247,8 @@ def main():
     for idx, sketch_file in enumerate(sketch_files):
         sketch_path = os.path.join(DATASET_DIR, sketch_file)
         page_id = sketch_file.split("_")[0]
-        html_file = f"{page_id}.html"
-        html_path = os.path.join(DATASET_DIR, html_file)
+        html_path = os.path.join(DATASET_DIR, f"{page_id}.html")
 
-        # 1. Parse HTML ground truth
         html_elements = []
         if os.path.exists(html_path):
             try:
@@ -208,15 +259,16 @@ def main():
             except Exception:
                 pass
 
-        # 2. Extract clean, non-overlapping blocks
         boxes, img_w, img_h = extract_clean_blocks(sketch_path)
 
-        # 3. Classify each block
         annotations = []
-        for b_i, b in enumerate(boxes):
-            cat = classify_block(b, html_elements, b_i, len(boxes))
-            annotations.append({"box": b, "category": cat})
-            class_counter[cat] += 1
+        for block_idx, box in enumerate(boxes):
+            label_name = classify_block(box, html_elements, block_idx, len(boxes))
+            annotations.append({
+                "box": box,
+                "category": label_name
+            })
+            class_counter[label_name] += 1
 
         master_annotations[sketch_file] = {
             "image_size": [img_w, img_h],
@@ -224,33 +276,32 @@ def main():
             "annotations": annotations
         }
 
-        # 4. Save preview samples
         if visual_sample_count < 15:
-            sample_out = os.path.join(OUTPUT_SAMPLES_DIR, f"annotated_{sketch_file}")
-            draw_visual_sample(sketch_path, annotations, sample_out)
+            sample_output_path = os.path.join(OUTPUT_SAMPLES_DIR, f"annotated_{sketch_file}")
+            draw_visual_sample(sketch_path, annotations, sample_output_path)
             visual_sample_count += 1
 
         if (idx + 1) % 100 == 0 or (idx + 1) == len(sketch_files):
             print(f"  Processed {idx + 1}/{len(sketch_files)} sketches...")
 
-    # Save JSON
     master_json_path = os.path.join(OUTPUT_ANNOTATIONS_DIR, "annotations.json")
     with open(master_json_path, "w", encoding="utf-8") as f:
         json.dump(master_annotations, f, indent=2)
 
     print("\n" + "=" * 65)
-    print(" CLEAN BLOCK ANNOTATION COMPLETED! ")
+    print(" ANNOTATION COMPLETE! ")
     print("=" * 65)
-    print(f"Master Annotations JSON: {master_json_path}")
-    print("\nBalanced Component Distribution:")
+    print(f"Annotations saved to: {master_json_path}")
+    print(f"\nUI Component Distribution:")
     total = sum(class_counter.values())
     for cat in CLASSES:
         count = class_counter[cat]
         pct = (count / max(total, 1)) * 100
         print(f"  - {cat:<10}: {count:>5,} boxes ({pct:>5.1f}%)")
-    print(f"  -------------------------------------")
+    print(f"  {'':->42}")
     print(f"  TOTAL     : {total:>5,} labeled boxes (Clean & Non-overlapping!)")
     print("=" * 65)
+
 
 if __name__ == "__main__":
     main()

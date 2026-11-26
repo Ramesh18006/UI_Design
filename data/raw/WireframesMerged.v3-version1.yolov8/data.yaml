@@ -1,0 +1,13 @@
+train: ../train/images
+val: ../valid/images
+test: ../test/images
+
+nc: 5
+names: ['Alert', 'Button', 'Card', 'Data Table', 'Image']
+
+roboflow:
+  workspace: codefree
+  project: wireframesmerged
+  version: 3
+  license: CC BY 4.0
+  url: https://universe.roboflow.com/codefree/wireframesmerged/dataset/3
