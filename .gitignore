@@ -1,0 +1,15 @@
+# Secrets & environment variables (NEVER commit .env!)
+.env
+*.env
+
+# Python cache
+__pycache__/
+*.pyc
+.venv/
+
+# Large datasets & temporary training runs
+data/raw/
+data/prepared/yolo/
+data/prepared/easyocr_models/
+runs/
+*.pt
