@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+
+{% block title %}PenPix — Creating Your UI Design...{% endblock %}
+
+{% block extra_head %}
+<style>
+  body { overflow: hidden; }
+</style>
+{% endblock %}
+
+{% block body %}
+<div class="loading-page dot-grid">
+
+  <!-- Animated drawing box -->
+  <div class="loading-box">
+    <div class="loading-shimmer"></div>
+
+    <!-- Clean wireframe drawing path -->
+    <svg class="drawing-svg" viewBox="0 0 320 240" xmlns="http://www.w3.org/2000/svg">
+      <path class="draw-path" d="
+        M 40 50 L 280 50
+        M 40 50 L 40 200 L 280 200 L 280 50
+        M 40 70 L 280 70
+        M 60 90  L 140 90  L 140 130 L 60 130 Z
+        M 160 90 L 240 90 L 240 130 L 160 130 Z
+        M 60 150 L 240 150
+        M 60 165 L 180 165
+        M 100 180 L 180 180 L 180 195 L 100 195 Z
+      " />
+    </svg>
+
+    <div class="pencil-cursor" id="pencil-cursor">✏️</div>
+  </div>
+
+  <div class="loading-label">
+    Creating your UI design<span class="loading-dots"></span>
+  </div>
+  <div class="loading-status" id="loading-status">
+    Reading layout and text from your sketch...
+  </div>
+
+</div>
+
+<form id="run-form" action="/analyze/run" method="POST" style="display:none">
+  <input type="hidden" name="session_id" value="{{ session_id }}" />
+</form>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+  const statusMessages = [
+    "Reading layout and text from your sketch...",
+    "Identifying buttons, inputs, and sections...",
+    "Writing clean HTML & Tailwind CSS...",
+    "Rendering your final UI design image..."
+  ];
+
+  let msgIndex = 0;
+  const statusEl = document.getElementById('loading-status');
+
+  setInterval(() => {
+    msgIndex = (msgIndex + 1) % statusMessages.length;
+    statusEl.style.opacity = '0';
+    setTimeout(() => {
+      statusEl.textContent = statusMessages[msgIndex];
+      statusEl.style.transition = 'opacity 0.35s';
+      statusEl.style.opacity = '1';
+    }, 250);
+  }, 2400);
+
+  setTimeout(() => {
+    document.getElementById('run-form').submit();
+  }, 500);
+</script>
+{% endblock %}

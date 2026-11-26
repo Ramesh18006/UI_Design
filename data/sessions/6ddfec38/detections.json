@@ -1,0 +1,15 @@
+[
+  {
+    "type": "image",
+    "confidence": 0.583,
+    "box": [
+      95,
+      44,
+      148,
+      132
+    ],
+    "text": "",
+    "source": "YOLO+EasyOCR",
+    "id": 1
+  }
+]

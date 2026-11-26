@@ -1,0 +1,143 @@
+{% extends "base.html" %}
+
+{% block title %}PenPix — Upload Your Sketch{% endblock %}
+
+{% block body %}
+<div class="app-shell">
+
+  <!-- ============ LEFT SIDEBAR ============ -->
+  <aside class="sidebar">
+
+    <!-- Logo + Theme Toggle -->
+    <div class="sidebar-logo">
+      <div class="logo-badge">
+        <img src="{{ url_for('static', filename='images/logo.jpg') }}" alt="PenPix Logo" />
+      </div>
+      <button type="button" class="theme-toggle" data-theme-toggle>🌙 Dark</button>
+    </div>
+
+    <!-- Past Records heading -->
+    <div class="sidebar-tabs">
+      <button class="tab-btn active" id="tab-mine">📁 Past Records</button>
+    </div>
+
+    <!-- Search box -->
+    <div class="sidebar-search">
+      <span class="search-icon">🔍</span>
+      <input type="text" id="project-search-input" placeholder="Search past records..." />
+    </div>
+
+    <!-- Project history list -->
+    <div class="project-list" id="project-list">
+      {% if projects %}
+        <div class="project-section-label">Your History</div>
+        {% for proj in projects %}
+        <a class="project-item" href="/results/{{ proj.id }}">
+          {% if proj.preview_path %}
+            <img class="project-thumb"
+                 src="/project-image/{{ proj.id }}/preview"
+                 alt="{{ proj.name }}" />
+          {% else %}
+            <div class="project-thumb-placeholder">🖼</div>
+          {% endif %}
+          <div class="project-info">
+            <div class="project-name">{{ proj.name }}</div>
+            <div class="project-date">{{ (proj.created_at or '')[:10] }}</div>
+          </div>
+        </a>
+        {% endfor %}
+      {% else %}
+        <div style="padding: 20px 10px; text-align:center; color: var(--text-muted); font-size: 13px;">
+          No past records yet.<br/>Upload your first sketch!
+        </div>
+      {% endif %}
+    </div>
+
+    <!-- Footer: Logged-in User Info -->
+    <div class="sidebar-footer">
+      <div class="user-info-bar">
+        {% if session.get('user_avatar') %}
+          <img class="user-avatar" src="{{ session.user_avatar }}" alt="Avatar" />
+        {% else %}
+          <div class="user-avatar" style="background:var(--accent);display:flex;align-items:center;justify-content:center;font-size:13px;">
+            {{ (session.get('user_name') or 'U')[0].upper() }}
+          </div>
+        {% endif %}
+        <span class="user-name">{{ session.get('user_name', 'User') }}</span>
+        <a href="/logout" class="logout-btn">Sign out</a>
+      </div>
+    </div>
+
+  </aside>
+
+  <!-- ============ MAIN CONTENT ============ -->
+  <main class="main-content dot-grid">
+    <div class="home-center">
+
+      <h1 class="welcome-heading">
+        Welcome to <span class="brand-accent">PenPix</span>
+      </h1>
+      <p class="welcome-sub">
+        Upload your hand-drawn UI sketch — PenPix turns it into a clean<br/>
+        UI design image and readable HTML code.
+      </p>
+
+      <!-- Upload form -->
+      <form id="analyze-form"
+            action="/analyze"
+            method="POST"
+            enctype="multipart/form-data">
+
+        <div class="upload-zone" id="upload-zone">
+          <input type="file"
+                 id="sketch-input"
+                 name="sketch"
+                 accept="image/*"
+                 required />
+          <span class="upload-icon">🖊️</span>
+          <div class="upload-title" id="upload-label-text">
+            Drop your sketch here, or click to browse
+          </div>
+          <div class="upload-hint">Supports JPG, PNG, WEBP — hand-drawn sketches work best</div>
+          <img id="image-preview" src="" alt="Selected sketch preview" />
+        </div>
+
+        <div class="options-row">
+          <label class="option-label">
+            🔍 OCR Mode:
+            <select name="ocr_mode">
+              <option value="auto" selected>Auto (Fast Vision + EasyOCR)</option>
+              <option value="gemini">Gemini Vision only</option>
+              <option value="easyocr">Local EasyOCR only (Offline)</option>
+            </select>
+          </label>
+          <label class="option-label">
+            🎯 Confidence:
+            <input type="range" id="conf-slider" name="confidence"
+                   min="0.10" max="0.80" step="0.05" value="0.20" />
+            <span id="conf-value">0.20</span>
+          </label>
+        </div>
+
+        <button type="submit"
+                class="analyze-btn"
+                id="analyze-btn"
+                disabled>
+          Create UI Design →
+        </button>
+
+      </form>
+
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% for category, message in messages %}
+          <div class="flash-banner {% if category == 'success' %}success{% endif %}">
+            {{ message }}
+          </div>
+        {% endfor %}
+      {% endwith %}
+
+    </div>
+  </main>
+
+</div>
+{% endblock %}

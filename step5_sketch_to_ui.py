@@ -26,7 +26,7 @@ import html
 import types
 import argparse
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 from dotenv import load_dotenv
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -35,13 +35,15 @@ MODEL_WEIGHTS = os.path.join(BASE_DIR, "data", "prepared", "models", "drawx_dete
 EASYOCR_MODEL_DIR = os.path.join(BASE_DIR, "data", "prepared", "easyocr_models")
 DEFAULT_OUTPUT_DIR = os.path.join(BASE_DIR, "data", "prepared", "generated_ui")
 
-GEMINI_MODEL = "gemini-3.8-flash"
+# Fastest reliable Flash Lite models first (0.4s-1.5s), full Flash models as fallback
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 GEMINI_FALLBACK_MODELS = [
-    "gemini-3.8-flash",
-    "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
-    "gemini-2.5-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-3.7-flash",
+    "gemini-3.5-flash",
+    "gemini-3.8-flash",
 ]
 
 CLASS_COLORS = {
@@ -113,16 +115,26 @@ def get_gemini_client():
         return None
 
     from google import genai
-    _GEMINI_CLIENT = genai.Client(api_key=api_key)
+    from google.genai import types
+    # Fail fast (20s timeout) so slow/overloaded endpoints fall back immediately
+    _GEMINI_CLIENT = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(timeout=20000),
+    )
     return _GEMINI_CLIENT
 
 
-def _ensure_pil_rgb(image_input):
-    """Converts a file path or PIL image into an RGB PIL Image."""
+def _ensure_pil_rgb(image_input, max_side=1400):
+    """Converts a file path or PIL image into an EXIF-corrected RGB PIL Image."""
     if isinstance(image_input, str):
         with Image.open(image_input) as im:
-            return im.convert("RGB")
-    return image_input.convert("RGB")
+            rgb = ImageOps.exif_transpose(im).convert("RGB")
+    else:
+        rgb = ImageOps.exif_transpose(image_input).convert("RGB")
+
+    if max_side and max(rgb.size) > max_side:
+        rgb.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+    return rgb
 
 
 def draw_numbered_boxes(pil_image, components):
@@ -157,15 +169,9 @@ def draw_numbered_boxes(pil_image, components):
     return annotated
 
 
-def detect_ui_components(image_input, conf=0.15):
-    """
-    Stage 1 (YOLO Eye): Finds UI bounding boxes and sorts them top-to-bottom,
-    left-to-right.
-    """
-    pil_img = _ensure_pil_rgb(image_input)
-    model = get_yolo_model()
+def _extract_yolo_items(model, pil_img, conf):
+    """Runs YOLO once on pil_img and returns raw component dicts."""
     results = model.predict(source=pil_img, conf=float(conf), verbose=False)[0]
-
     raw_items = []
     for box in results.boxes:
         cid = int(box.cls[0])
@@ -179,6 +185,46 @@ def detect_ui_components(image_input, conf=0.15):
             "text": "",
             "source": "YOLO",
         })
+    return raw_items
+
+
+def auto_orient_sketch(image_input, conf=0.20):
+    """
+    Checks if a sideways phone photo (without EXIF tag) detects significantly
+    more UI boxes when rotated 90° or 270°. Returns (upright_pil_img, rotated_deg).
+    """
+    pil_img = _ensure_pil_rgb(image_input)
+    model = get_yolo_model()
+    base_items = _extract_yolo_items(model, pil_img, conf)
+
+    # If upright already finds plenty of UI elements, keep it as-is
+    if len(base_items) >= 4:
+        return pil_img, 0
+
+    best_img = pil_img
+    best_deg = 0
+    best_score = len(base_items) + sum(it["confidence"] for it in base_items)
+
+    for deg in (90, 270):
+        cand_img = pil_img.rotate(deg, expand=True)
+        cand_items = _extract_yolo_items(model, cand_img, conf)
+        cand_score = len(cand_items) + sum(it["confidence"] for it in cand_items)
+        if len(cand_items) >= max(4, len(base_items) * 2) and cand_score > best_score:
+            best_img = cand_img
+            best_deg = deg
+            best_score = cand_score
+
+    return best_img, best_deg
+
+
+def detect_ui_components(image_input, conf=0.20):
+    """
+    Stage 1 (YOLO Eye): Auto-orients sideways sketches, finds UI bounding boxes,
+    and sorts them top-to-bottom, left-to-right.
+    """
+    pil_img = _ensure_pil_rgb(image_input)
+    model = get_yolo_model()
+    raw_items = _extract_yolo_items(model, pil_img, conf)
 
     # Sort roughly by vertical band (every ~35px row), then left-to-right
     raw_items.sort(key=lambda item: (item["box"][1] // 35, item["box"][0]))
@@ -211,23 +257,34 @@ def _generate_with_flash_fallback(client, contents, config=None):
         except Exception as exc:
             last_exc = exc
             err_str = str(exc)
-            if any(code in err_str for code in ("404", "NOT_FOUND", "503", "UNAVAILABLE", "429")):
+            if any(code in err_str for code in ("404", "NOT_FOUND", "503", "UNAVAILABLE", "504", "DEADLINE_EXCEEDED", "429", "timed out", "Timeout")):
                 continue
             raise
     raise last_exc
 
 
+def _boxes_overlap(box_a, box_b, thresh=0.35):
+    """True if two [x1,y1,x2,y2] boxes overlap noticeably."""
+    ax1, ay1, ax2, ay2 = box_a
+    bx1, by1, bx2, by2 = box_b
+    ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+    ix2, iy2 = min(ax2, bx2), min(ay2, by2)
+    if ix2 <= ix1 or iy2 <= iy1:
+        return False
+    inter = (ix2 - ix1) * (iy2 - iy1)
+    min_area = max(1, min((ax2 - ax1) * (ay2 - ay1), (bx2 - bx1) * (by2 - by1)))
+    return (inter / min_area) >= thresh
+
+
 def read_handwriting_with_easyocr(image_input, detections, reason=""):
     """
     Offline Local OCR Engine (Zero API limits!):
-      Crops each YOLO-detected bounding box, upscales small text boxes for
-      clarity, and reads handwriting locally using EasyOCR.
+      1. Crops each YOLO-detected bounding box and reads handwriting locally.
+      2. If YOLO found few elements, also scans the whole sketch for text lines
+         so offline mode still captures headings, sidebar links, and buttons.
     """
     pil_img = _ensure_pil_rgb(image_input)
     img_w, img_h = pil_img.size
-
-    if not detections:
-        return draw_numbered_boxes(pil_img, detections), detections, "No boxes to read with EasyOCR."
 
     try:
         reader = get_easyocr_reader()
@@ -251,7 +308,6 @@ def read_handwriting_with_easyocr(image_input, detections, reason=""):
 
         crop = pil_img.crop((cx1, cy1, cx2, cy2))
         cw, ch = crop.size
-        # Upscale small crops so EasyOCR reads thin handwriting more accurately
         if cw > 0 and ch > 0 and min(cw, ch) < 120:
             scale = 2 if min(cw, ch) >= 50 else 3
             crop = crop.resize((cw * scale, ch * scale), Image.Resampling.BICUBIC)
@@ -265,9 +321,43 @@ def read_handwriting_with_easyocr(image_input, detections, reason=""):
         item["source"] = "YOLO+EasyOCR"
         updated.append(item)
 
+    # Full-page text fallback if YOLO only caught a few boxes
+    if len(updated) <= 4:
+        try:
+            full_hits = reader.readtext(np.array(pil_img), detail=1, paragraph=False)
+            for pts, txt, conf_ocr in full_hits:
+                txt = str(txt).strip()
+                if not txt or len(txt) < 2 or float(conf_ocr) < 0.25:
+                    continue
+                xs = [int(p[0]) for p in pts]
+                ys = [int(p[1]) for p in pts]
+                box = [max(0, min(xs) - 4), max(0, min(ys) - 4), min(img_w, max(xs) + 4), min(img_h, max(ys) + 4)]
+                # If an existing empty YOLO box covers this text, populate it; otherwise add new
+                matched_existing = False
+                for ex in updated:
+                    if _boxes_overlap(ex["box"], box, thresh=0.4):
+                        ex["text"] = (ex["text"] + " " + txt).strip() if ex["text"] else txt
+                        matched_existing = True
+                        break
+                if not matched_existing:
+                    guess_type = "heading" if (box[1] < img_h * 0.18 or len(txt.split()) <= 3) else "text"
+                    updated.append({
+                        "type": guess_type,
+                        "confidence": round(float(conf_ocr), 3),
+                        "box": box,
+                        "text": txt,
+                        "source": "EasyOCR",
+                    })
+        except Exception:
+            pass
+
+    updated.sort(key=lambda item: (item["box"][1] // 35, item["box"][0]))
+    for idx, item in enumerate(updated, start=1):
+        item["id"] = idx
+
     annotated_img = draw_numbered_boxes(pil_img, updated)
     prefix = f"{reason} → " if reason else ""
-    msg = f"{prefix}Local EasyOCR read handwriting across {len(updated)} YOLO boxes (offline, unlimited)."
+    msg = f"{prefix}Local EasyOCR found/read {len(updated)} components (offline, unlimited)."
     return annotated_img, updated, msg
 
 
@@ -318,7 +408,7 @@ def read_handwriting_and_refine(image_input, detections, ocr_mode="auto"):
         for d in detections
     ]
 
-    prompt = f"""You are an expert UI wireframe reader for a Human-AI Interaction tool called DrawX.
+    prompt = f"""You are an expert UI wireframe reader for PenPix.
 I am giving you TWO images of the exact same hand-drawn UI sketch (size {img_w}x{img_h} pixels):
   1. The clean original sketch image.
   2. The sketch with numbered YOLO detection boxes (#1, #2, ...).
@@ -327,18 +417,18 @@ Here are YOLO's detected boxes:
 {json.dumps(boxes_summary, indent=2)}
 
 YOUR TASKS:
-1. For EACH existing YOLO box ID in the list, carefully read all handwritten text inside (or right on) that box.
-   Also refine `type` ONLY if YOLO clearly mislabeled it (valid types: button, heading, text, image, input, card).
-   For example, if a box says "Muscle Gain" or "5+ Experience" inside a rounded rectangle, its type is "card" (not "image"). If a box says "website name" or "log in", its type is "button" or "heading". If the handwriting explicitly describes an image (like "a person doing meditation image" or a drawn X/mountain icon), keep type as "image" and put that description in `text`.
-2. Look across the WHOLE clean sketch for any major hand-drawn UI boxes, buttons, headings, navbars, inputs, or cards that YOLO completely missed. Add up to 15 missed elements with approximate `[x1, y1, x2, y2]` pixel coordinates (within width {img_w}, height {img_h}). Ignore faint background bleed-through from the back of the paper or unrelated margin notes.
+1. For EACH existing YOLO box ID in the list, read all handwritten text inside/near that box and refine `type` if needed (valid types: button, heading, text, image, input, card).
+2. Find ALL major hand-drawn UI elements, buttons, headings, navbars, upload boxes, inputs, icons, or cards that YOLO missed across the whole sketch (up to 18 items).
+   For each missed element, return `box_2d` in normalized 0-1000 coordinates as `[ymin, xmin, ymax, xmax]`.
+   Ignore faint bleed-through from the back of the paper or ruled lines.
 
 Return ONLY valid JSON in this exact format:
 {{
   "refined_yolo": [
-    {{"id": 1, "type": "card", "text": "Plans."}}
+    {{"id": 1, "type": "card", "text": "Upload your Design"}}
   ],
   "missed_elements": [
-    {{"type": "button", "text": "log in", "box_xyxy": [240, 105, 280, 125]}}
+    {{"type": "button", "text": "upload", "box_2d": [750, 620, 820, 780]}}
   ]
 }}"""
 
@@ -383,13 +473,20 @@ Return ONLY valid JSON in this exact format:
 
     # Append missed components found by Gemini Vision
     for extra in parsed.get("missed_elements", []):
-        box = extra.get("box_xyxy")
-        if not isinstance(box, list) or len(box) != 4:
+        if isinstance(extra.get("box_2d"), list) and len(extra["box_2d"]) == 4:
+            ymin, xmin, ymax, xmax = [float(v) for v in extra["box_2d"]]
+            x1 = max(0, min(img_w - 1, int(xmin * img_w / 1000.0)))
+            y1 = max(0, min(img_h - 1, int(ymin * img_h / 1000.0)))
+            x2 = max(x1 + 10, min(img_w, int(xmax * img_w / 1000.0)))
+            y2 = max(y1 + 10, min(img_h, int(ymax * img_h / 1000.0)))
+        elif isinstance(extra.get("box_xyxy"), list) and len(extra["box_xyxy"]) == 4:
+            box = extra["box_xyxy"]
+            x1 = max(0, min(img_w - 1, int(box[0])))
+            y1 = max(0, min(img_h - 1, int(box[1])))
+            x2 = max(x1 + 10, min(img_w, int(box[2])))
+            y2 = max(y1 + 10, min(img_h, int(box[3])))
+        else:
             continue
-        x1 = max(0, min(img_w - 1, int(box[0])))
-        y1 = max(0, min(img_h - 1, int(box[1])))
-        x2 = max(x1 + 10, min(img_w, int(box[2])))
-        y2 = max(y1 + 10, min(img_h, int(box[3])))
         etype = str(extra.get("type", "card")).strip().lower()
         if etype not in CLASS_COLORS:
             etype = "card"
@@ -517,17 +614,20 @@ def generate_html_from_components(components, original_image=None, use_gemini_po
     if client is None:
         return _build_deterministic_html(components), "Generated locally (no Gemini API key)."
 
-    prompt = f"""You are a senior frontend engineer converting a human-verified wireframe into clean, production-grade HTML + Tailwind CSS.
+    prompt = f"""You are a senior frontend engineer converting a human-verified wireframe into clean, SIMPLE, easy-to-understand HTML5 + Tailwind CSS.
 
-Here is the HUMAN-CONFIRMED list of UI components (with their exact type, text, and bounding box `[x1, y1, x2, y2]` on the page):
+Here is the confirmed list of UI components (type, text, and bounding box `[x1, y1, x2, y2]`):
 {json.dumps(components, indent=2)}
 
 RULES:
-1. Build ONE complete, self-contained HTML5 document including `<script src="https://cdn.tailwindcss.com"></script>`.
-2. Strictly include EVERY component and EXACT text from the human-confirmed list above in the matching visual layout (top navbar, hero section, card grids, stats rows, CTAs, footer).
-3. If an `image` component has descriptive text (like "a person doing meditation image"), render a clean stylized placeholder card with an SVG icon and that caption (or Unsplash-free inline visual) so nothing breaks offline.
-4. Make the design crisp, modern, balanced, and responsive (clean spacing, modern typography, subtle shadows, clear primary CTA buttons).
-5. Return ONLY raw HTML starting with `<!DOCTYPE html>` and ending with `</html>`. Do NOT wrap in markdown backticks."""
+1. Build ONE complete, self-contained HTML5 file including `<script src="https://cdn.tailwindcss.com"></script>`.
+2. KEEP THE CODE SIMPLE AND READABLE (roughly 70-150 lines total):
+   - Add short HTML comments before each section (e.g. `<!-- Top Navbar -->`, `<!-- Sidebar -->`, `<!-- Main Upload Area -->`).
+   - Use clean semantic tags (`<header>`, `<aside>`, `<main>`, `<section>`, `<button>`, `<input>`) with clear Tailwind classes.
+   - Do NOT add `<script>` blocks unless genuinely needed, do NOT invent unrelated dummy file names, and avoid huge multi-line SVGs (use simple short inline SVGs or emoji/icons).
+3. Strictly match the spatial layout and EVERY label from the sketch & confirmed components list (exact text, sidebar vs top bar vs main card vs buttons).
+4. Make the visual design crisp, modern, balanced, and polished (good spacing, subtle shadows, clean typography, nice contrast).
+5. Return ONLY raw HTML starting with `<!DOCTYPE html>` and ending with `</html>` (no markdown fences)."""
 
     contents = [prompt]
     if original_image is not None:
