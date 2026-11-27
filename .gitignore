@@ -7,9 +7,16 @@ __pycache__/
 *.pyc
 .venv/
 
-# Large datasets & temporary training runs
+# Large datasets, user uploads & temporary training runs
 data/raw/
 data/prepared/yolo/
 data/prepared/easyocr_models/
+data/prepared/generated_ui/
+data/sessions/
+data/uploads/
+data/penpix_users.db
 runs/
+
+# Ignore base weights, but keep the trained PenPix detector weights
 *.pt
+!data/prepared/models/drawx_detector/weights/best.pt

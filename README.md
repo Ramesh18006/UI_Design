@@ -1,3 +1,12 @@
+---
+title: PenPix
+colorFrom: gray
+colorTo: red
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # PenPix — Sketch to Solid UI
 
 PenPix is a Human-AI Interaction (HAI) web application that converts hand-drawn paper UI sketches into live interactive HTML + Tailwind CSS pages, rendered UI design images, and downloadable project bundles.

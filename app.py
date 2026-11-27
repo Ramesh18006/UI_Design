@@ -820,10 +820,15 @@ def login_google():
 
     try:
         public_base = os.getenv("PUBLIC_URL", "").strip().rstrip("/")
+        space_host  = os.getenv("SPACE_HOST", "").strip()
         if public_base:
             redirect_uri = f"{public_base}/auth/google/callback"
-        else:
+        elif space_host:
+            redirect_uri = f"https://{space_host}/auth/google/callback"
+        elif request.host.startswith(("localhost", "127.0.0.1")):
             redirect_uri = "http://localhost:5000/auth/google/callback"
+        else:
+            redirect_uri = url_for("auth_callback", _external=True, _scheme="https")
         return google_oauth_client.authorize_redirect(redirect_uri)
     except Exception as e:
         flash(f"Login error: {str(e)}")
@@ -871,28 +876,36 @@ def logout():
     return redirect(url_for("login"))
 
 
+def _warmup_yolo():
+    """Preload and warm up YOLOv8 weights once at startup."""
+    try:
+        print("[INIT] Preloading PenPix YOLO detector...")
+        from PIL import Image as _PILImage
+        model = load_pipeline().get_yolo_model()
+        model.predict(source=_PILImage.new("RGB", (64, 64), (255, 255, 255)), verbose=False)
+        print("[INIT] YOLO model warmed up and ready!")
+    except Exception as _preload_err:
+        print(f"[WARN] YOLO preload skipped: {_preload_err}")
+
+
+if os.getenv("PRELOAD_YOLO") == "1":
+    _warmup_yolo()
+
+
 # ============================================================
 # RUN THE SERVER
 # ============================================================
 
 if __name__ == "__main__":
-    # Preload + warm up YOLO weights once at startup so the first sketch upload is instant
-    try:
-        print("[INIT] Preloading PenPix YOLO detector...")
-        from PIL import Image as _PILImage
-        _m = load_pipeline().get_yolo_model()
-        _m.predict(source=_PILImage.new("RGB", (64, 64), (255, 255, 255)), verbose=False)
-        print("[INIT] YOLO model warmed up and ready!")
-    except Exception as _preload_err:
-        print(f"[WARN] YOLO preload skipped: {_preload_err}")
-
+    _warmup_yolo()
+    port = int(os.getenv("PORT", 5000))
     print("=" * 50)
-    print("  🚀 PenPix — Sketch to Solid UI")
-    print("  Open your browser at: http://localhost:5000")
+    print("  PenPix — Sketch to Solid UI")
+    print(f"  Open your browser at: http://localhost:{port}")
     print("=" * 50)
     app.run(
         host="0.0.0.0",
-        port=5000,
-        debug=True,         # Shows errors in browser during development
-        use_reloader=False  # Avoid double-loading PyTorch/YOLO on startup
+        port=port,
+        debug=os.getenv("FLASK_DEBUG", "1") == "1",
+        use_reloader=False
     )

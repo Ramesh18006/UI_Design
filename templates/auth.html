@@ -78,8 +78,8 @@
 
     <div class="auth-divider">or</div>
 
-    <!-- Google Sign-In -->
-    <a href="/login/google" class="google-login-btn">
+    <!-- Google Sign-In (target="_top" breaks out of Hugging Face iframe cleanly) -->
+    <a href="/login/google" target="_top" class="google-login-btn">
       Continue with Google
     </a>
 

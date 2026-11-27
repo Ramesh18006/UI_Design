@@ -1,0 +1,17 @@
+.env
+*.env
+__pycache__/
+*.pyc
+.venv/
+.git/
+runs/
+yolov8n.pt
+data/raw/
+data/prepared/yolo/
+data/prepared/generated_ui/
+data/prepared/easyocr_models/
+data/prepared/models/drawx_detector/weights/last.pt
+data/prepared/models/eval_results/
+data/sessions/
+data/uploads/
+data/penpix_users.db
