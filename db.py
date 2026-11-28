@@ -21,6 +21,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 DB_PATH = os.path.join(BASE_DIR, "data", "penpix_users.db")
+_NEON_UNREACHABLE = False
 
 
 def get_database_url():
@@ -32,12 +33,14 @@ def get_database_url():
 
 
 def is_neon_enabled():
-    """True when a Neon / PostgreSQL DATABASE_URL is configured."""
+    """True when Neon DATABASE_URL is configured and reachable."""
+    if _NEON_UNREACHABLE:
+        return False
     url = get_database_url()
     return url.startswith("postgres://") or url.startswith("postgresql://")
 
 
-def _pg_connect():
+def _pg_connect(timeout=10):
     """Open an SSL PostgreSQL connection to Neon using pure-Python pg8000."""
     import pg8000.dbapi
 
@@ -53,7 +56,7 @@ def _pg_connect():
         port=parsed.port or 5432,
         database=dbname,
         ssl_context=ssl_ctx,
-        timeout=15,
+        timeout=timeout,
     )
 
 
@@ -80,46 +83,51 @@ def get_connection():
 # ============================================================
 
 def init_db():
-    """Create tables automatically in Neon Postgres or local SQLite."""
+    """Create tables automatically in Neon Postgres, or fall back to local SQLite."""
+    global _NEON_UNREACHABLE
     if is_neon_enabled():
-        conn = _pg_connect()
         try:
-            cur = conn.cursor()
-            cur.execute("""
-                CREATE TABLE IF NOT EXISTS penpix_users (
-                    id            SERIAL PRIMARY KEY,
-                    google_sub    TEXT UNIQUE,
-                    email         TEXT UNIQUE NOT NULL,
-                    name          TEXT NOT NULL,
-                    password_hash TEXT,
-                    avatar_url    TEXT DEFAULT '',
-                    created_at    TIMESTAMPTZ DEFAULT NOW()
-                )
-            """)
-            cur.execute("""
-                CREATE TABLE IF NOT EXISTS penpix_projects (
-                    id              SERIAL PRIMARY KEY,
-                    user_id         INTEGER NOT NULL REFERENCES penpix_users(id) ON DELETE CASCADE,
-                    session_id      TEXT NOT NULL,
-                    name            TEXT NOT NULL,
-                    sketch_path     TEXT,
-                    html_path       TEXT,
-                    preview_path    TEXT,
-                    html_code       TEXT,
-                    detections_json TEXT,
-                    ui_design_b64   TEXT,
-                    created_at      TIMESTAMPTZ DEFAULT NOW()
-                )
-            """)
-            cur.execute("""
-                CREATE INDEX IF NOT EXISTS idx_penpix_projects_user
-                ON penpix_projects(user_id, created_at DESC)
-            """)
-            conn.commit()
-            print("[DB] Connected to Neon PostgreSQL successfully.")
-        finally:
-            conn.close()
-        return
+            conn = _pg_connect(timeout=5)
+            try:
+                cur = conn.cursor()
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS penpix_users (
+                        id            SERIAL PRIMARY KEY,
+                        google_sub    TEXT UNIQUE,
+                        email         TEXT UNIQUE NOT NULL,
+                        name          TEXT NOT NULL,
+                        password_hash TEXT,
+                        avatar_url    TEXT DEFAULT '',
+                        created_at    TIMESTAMPTZ DEFAULT NOW()
+                    )
+                """)
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS penpix_projects (
+                        id              SERIAL PRIMARY KEY,
+                        user_id         INTEGER NOT NULL REFERENCES penpix_users(id) ON DELETE CASCADE,
+                        session_id      TEXT NOT NULL,
+                        name            TEXT NOT NULL,
+                        sketch_path     TEXT,
+                        html_path       TEXT,
+                        preview_path    TEXT,
+                        html_code       TEXT,
+                        detections_json TEXT,
+                        ui_design_b64   TEXT,
+                        created_at      TIMESTAMPTZ DEFAULT NOW()
+                    )
+                """)
+                cur.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_penpix_projects_user
+                    ON penpix_projects(user_id, created_at DESC)
+                """)
+                conn.commit()
+                print("[DB] Connected to Neon PostgreSQL successfully.")
+            finally:
+                conn.close()
+            return
+        except Exception as exc:
+            _NEON_UNREACHABLE = True
+            print(f"[WARN] Neon unreachable ({exc}); falling back to local SQLite.")
 
     # Local SQLite fallback
     conn = get_connection()
