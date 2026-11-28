@@ -25,6 +25,7 @@ import json
 import html
 import types
 import argparse
+import importlib.util
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from dotenv import load_dotenv
@@ -188,12 +189,44 @@ def _extract_yolo_items(model, pil_img, conf):
     return raw_items
 
 
+def is_cloud_lite():
+    """True when running in lightweight cloud mode (e.g. Render 512MB) or without ultralytics."""
+    if os.getenv("CLOUD_LITE", "").strip() == "1":
+        return True
+    return importlib.util.find_spec("ultralytics") is None
+
+
 def auto_orient_sketch(image_input, conf=0.20):
     """
-    Checks if a sideways phone photo (without EXIF tag) detects significantly
-    more UI boxes when rotated 90° or 270°. Returns (upright_pil_img, rotated_deg).
+    Checks if a sideways phone photo (without EXIF tag) needs rotation.
+    Uses Gemini Vision orientation check in CLOUD_LITE mode, or YOLO locally.
+    Returns (upright_pil_img, rotated_deg).
     """
     pil_img = _ensure_pil_rgb(image_input)
+
+    if is_cloud_lite():
+        client = get_gemini_client()
+        if client is not None:
+            try:
+                resp = _generate_with_flash_fallback(
+                    client,
+                    contents=[
+                        pil_img,
+                        'Look at the handwritten text and top header/title of this UI sketch. '
+                        'Which edge of THIS image is the TOP of the UI page currently sitting on: '
+                        '"top", "right", "bottom", or "left"? '
+                        'Return ONLY JSON: {"header_edge": "top"}',
+                    ],
+                    config={"response_mime_type": "application/json"},
+                )
+                edge = str(json.loads(_strip_code_fences(resp.text)).get("header_edge", "top")).strip().lower()
+                deg = {"top": 0, "right": 90, "bottom": 180, "left": 270}.get(edge, 0)
+                if deg in (90, 180, 270):
+                    return pil_img.rotate(deg, expand=True), deg
+            except Exception:
+                pass
+        return pil_img, 0
+
     model = get_yolo_model()
     base_items = _extract_yolo_items(model, pil_img, conf)
 
@@ -219,10 +252,13 @@ def auto_orient_sketch(image_input, conf=0.20):
 
 def detect_ui_components(image_input, conf=0.20):
     """
-    Stage 1 (YOLO Eye): Auto-orients sideways sketches, finds UI bounding boxes,
-    and sorts them top-to-bottom, left-to-right.
+    Stage 1 (YOLO Eye): Finds UI bounding boxes and sorts them top-to-bottom.
+    In CLOUD_LITE mode (no PyTorch/YOLO), returns [] so Gemini Vision handles full detection.
     """
     pil_img = _ensure_pil_rgb(image_input)
+    if is_cloud_lite():
+        return pil_img, []
+
     model = get_yolo_model()
     raw_items = _extract_yolo_items(model, pil_img, conf)
 
@@ -383,21 +419,27 @@ def read_handwriting_and_refine(image_input, detections, ocr_mode="auto"):
         )
 
     if mode == "easyocr":
-        return read_handwriting_with_easyocr(pil_img, detections)
+        if importlib.util.find_spec("easyocr") is not None:
+            return read_handwriting_with_easyocr(pil_img, detections)
+        # In CLOUD_LITE environments without EasyOCR, fall through to Gemini Vision
+        mode = "auto"
 
     client = get_gemini_client()
     if client is None:
-        if mode == "auto":
+        if mode == "auto" and importlib.util.find_spec("easyocr") is not None:
             return read_handwriting_with_easyocr(
                 pil_img, detections, reason="Gemini API key not set"
             )
         return (
             draw_numbered_boxes(pil_img, detections),
             detections,
-            "Offline fallback: GEMINI_API_KEY not found in .env. Using YOLO detections only.",
+            "Offline fallback: GEMINI_API_KEY not found. Using detected boxes only.",
         )
 
-    annotated_for_vision = draw_numbered_boxes(pil_img, detections)
+    vision_contents = [pil_img]
+    if detections:
+        annotated_for_vision = draw_numbered_boxes(pil_img, detections)
+        vision_contents.append(annotated_for_vision)
 
     boxes_summary = [
         {
@@ -408,8 +450,9 @@ def read_handwriting_and_refine(image_input, detections, ocr_mode="auto"):
         for d in detections
     ]
 
-    prompt = f"""You are an expert UI wireframe reader for PenPix.
-I am giving you TWO images of the exact same hand-drawn UI sketch (size {img_w}x{img_h} pixels):
+    if detections:
+        prompt = f"""You are an expert UI wireframe reader for PenPix.
+I am giving you TWO images of the hand-drawn UI sketch (size {img_w}x{img_h} pixels):
   1. The clean original sketch image.
   2. The sketch with numbered YOLO detection boxes (#1, #2, ...).
 
@@ -417,7 +460,7 @@ Here are YOLO's detected boxes:
 {json.dumps(boxes_summary, indent=2)}
 
 YOUR TASKS:
-1. For EACH existing YOLO box ID in the list, read all handwritten text inside/near that box and refine `type` if needed (valid types: button, heading, text, image, input, card).
+1. For EACH existing box ID above, read all handwritten text inside/near that box and refine `type` if needed (valid types: button, heading, text, image, input, card).
 2. Find ALL major hand-drawn UI elements, buttons, headings, navbars, upload boxes, inputs, icons, or cards that YOLO missed across the whole sketch (up to 18 items).
    For each missed element, return `box_2d` in normalized 0-1000 coordinates as `[ymin, xmin, ymax, xmax]`.
    Ignore faint bleed-through from the back of the paper or ruled lines.
@@ -431,11 +474,28 @@ Return ONLY valid JSON in this exact format:
     {{"type": "button", "text": "upload", "box_2d": [750, 620, 820, 780]}}
   ]
 }}"""
+    else:
+        prompt = f"""You are an expert UI wireframe reader for PenPix.
+Inspect this hand-drawn UI sketch (size {img_w}x{img_h} pixels) and extract EVERY UI element on the page (up to 20 items): headings, logos, navigation items, buttons, upload zones, inputs, cards, and images.
+Ignore faint bleed-through from the back of the paper or blank ruled lines.
+For each element, return:
+- `type`: one of `button`, `heading`, `text`, `image`, `input`, `card`
+- `text`: exact handwritten text inside/near the element
+- `box_2d`: normalized 0-1000 coordinates `[ymin, xmin, ymax, xmax]`
 
+Return ONLY valid JSON in this exact format:
+{{
+  "elements": [
+    {{"type": "heading", "text": "PenPix", "box_2d": [80, 160, 150, 310]}},
+    {{"type": "button", "text": "upload", "box_2d": [600, 650, 670, 780]}}
+  ]
+}}"""
+
+    vision_contents.append(prompt)
     try:
         response = _generate_with_flash_fallback(
             client,
-            contents=[pil_img, annotated_for_vision, prompt],
+            contents=vision_contents,
             config={"response_mime_type": "application/json"},
         )
         raw_json = _strip_code_fences(response.text)
@@ -453,11 +513,18 @@ Return ONLY valid JSON in this exact format:
             f"Gemini OCR fallback (API error: {exc}). You can still edit labels manually!",
         )
 
+    if isinstance(parsed, list):
+        extra_items = parsed
+        refined_list = []
+    else:
+        refined_list = parsed.get("refined_yolo", [])
+        extra_items = parsed.get("missed_elements") or parsed.get("elements") or []
+
     # Merge OCR readings & refined types back into YOLO detections
     refined_map = {
         int(item["id"]): item
-        for item in parsed.get("refined_yolo", [])
-        if "id" in item
+        for item in refined_list
+        if isinstance(item, dict) and "id" in item
     }
 
     merged = []
@@ -471,8 +538,8 @@ Return ONLY valid JSON in this exact format:
             item["text"] = str(upd.get("text", "")).strip()
         merged.append(item)
 
-    # Append missed components found by Gemini Vision
-    for extra in parsed.get("missed_elements", []):
+    # Append missed / Gemini-detected components
+    for extra in extra_items:
         if isinstance(extra.get("box_2d"), list) and len(extra["box_2d"]) == 4:
             ymin, xmin, ymax, xmax = [float(v) for v in extra["box_2d"]]
             x1 = max(0, min(img_w - 1, int(xmin * img_w / 1000.0)))

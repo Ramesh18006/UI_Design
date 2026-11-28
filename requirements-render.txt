@@ -1,0 +1,12 @@
+# Lightweight dependencies for Render Free Tier (512 MB RAM)
+# Uses Gemini Vision + Neon PostgreSQL without loading heavy PyTorch/YOLO in RAM
+flask>=3.0.0
+gunicorn>=22.0.0
+authlib>=1.3.0
+requests>=2.31.0
+python-dotenv>=1.0.0
+pg8000>=1.31.0
+pillow>=10.0.0
+numpy>=1.26.0
+google-genai>=1.0.0
+werkzeug>=3.0.0

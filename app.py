@@ -820,9 +820,12 @@ def login_google():
 
     try:
         public_base = os.getenv("PUBLIC_URL", "").strip().rstrip("/")
+        render_url  = os.getenv("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
         space_host  = os.getenv("SPACE_HOST", "").strip()
         if public_base:
             redirect_uri = f"{public_base}/auth/google/callback"
+        elif render_url:
+            redirect_uri = f"{render_url}/auth/google/callback"
         elif space_host:
             redirect_uri = f"https://{space_host}/auth/google/callback"
         elif request.host.startswith(("localhost", "127.0.0.1")):
@@ -877,7 +880,10 @@ def logout():
 
 
 def _warmup_yolo():
-    """Preload and warm up YOLOv8 weights once at startup."""
+    """Preload and warm up YOLOv8 weights once at startup (skipped in CLOUD_LITE mode)."""
+    if os.getenv("CLOUD_LITE", "").strip() == "1":
+        print("[INIT] Running in CLOUD_LITE mode (Gemini Vision sketch engine).")
+        return
     try:
         print("[INIT] Preloading PenPix YOLO detector...")
         from PIL import Image as _PILImage
